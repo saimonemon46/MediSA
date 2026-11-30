@@ -25,9 +25,12 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
 
-      - name: Run MediSA Enhancement Tests
+      - name: Run MediSA Enhancement & Workflow Tests
         run: |
           python test_enhancements.py
+          python test_industry_features.py
+          python test_saas_features.py
+          python test_workflow_fixes.py
 
   test-django:
     name: Django Backend Validation
@@ -45,10 +48,12 @@ jobs:
           pip install --upgrade pip
           pip install -r backend_django/requirements.txt
 
-      - name: Check Django Configuration & Migrations
+      - name: Check Django Configuration, Migrations & Run Tests
         working-directory: ./backend_django
         run: |
           python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py test medisa_api
 
   build-frontend:
     name: Next.js Frontend Build
