@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from prompts.templates import SYMPTOM_IMAGE_ANALYSIS_SYSTEM, SYMPTOM_IMAGE_ANALYSIS_USER
+from storage import upload_bytes
 
 load_dotenv()
 
@@ -200,20 +201,24 @@ async def analyze_symptom_image_for_triage(file: UploadFile = File(...)):
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=400, detail="Image is too large. Maximum size is 8MB.")
 
-    # Save image for persistent report viewing
+    # Save image to MinIO (or shared local fallback) for persistent report viewing
     saved_rel_path = None
+    storage_backend = None
     try:
-        dest_dir = _get_upload_dir()
         ext = os.path.splitext(file.filename or "")[1].lower()
         if ext not in (".jpg", ".jpeg", ".png", ".webp"):
             ext = ".jpg"
         saved_filename = f"symptom_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
-        saved_abs_path = os.path.join(dest_dir, saved_filename)
-        with open(saved_abs_path, "wb") as f_out:
-            f_out.write(image_bytes)
-        saved_rel_path = f"/uploads/{saved_filename}"
+        object_key = f"symptom-images/{saved_filename}"
+        stored = upload_bytes(
+            object_key,
+            image_bytes,
+            content_type=file.content_type or "image/jpeg",
+        )
+        saved_rel_path = f"/uploads/{stored['object_key']}"
+        storage_backend = stored.get("backend")
     except Exception as save_err:
-        print(f"Warning: could not save symptom image to disk: {save_err}")
+        print(f"Warning: could not persist symptom image: {save_err}")
 
     result = {}
     if GEMINI_API_KEY:
@@ -230,6 +235,7 @@ async def analyze_symptom_image_for_triage(file: UploadFile = File(...)):
     return {
         **normalized,
         "image_path": saved_rel_path,
+        "storage_backend": storage_backend,
         "analysis_context": "triage",
         "assessment_flag": "red" if normalized.get("red_flags") else ("yellow" if "needs_clinician_review" in result else "green")
     }

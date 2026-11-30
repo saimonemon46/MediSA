@@ -22,8 +22,9 @@ except ImportError:
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = "openai/gpt-oss-120b"   # Groq's fast 70B model
-GEMINI_MODEL = "gemini-1.5-flash"
+MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "qwen/qwen3.8-27b")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
 
 _groq_client = None
 _gemini_client = None
@@ -50,65 +51,43 @@ def get_gemini_client():
 
 def chat(system_prompt: str, user_prompt: str, max_tokens: int = 1024) -> str:
     """Single-turn chat with LLM. Tries Groq (primary + fallback models), then Gemini."""
-    try:
-        client = get_groq_client()
-        # Primary attempt with configured model
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user",   "content": user_prompt},
-            ],
-            max_tokens=max_tokens,
-            temperature=0.3,
-        )
-        content = (response.choices[0].message.content or "").strip()
-        if content:
-            return content
-
-        # If primary returned empty content (e.g. reasoning model token exhaustion), try qwen on Groq
-        response2 = client.chat.completions.create(
-            model="qwen/qwen3.8-27b",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user",   "content": user_prompt},
-            ],
-            max_tokens=max_tokens,
-            temperature=0.3,
-        )
-        content2 = (response2.choices[0].message.content or "").strip()
-        if content2:
-            return content2
-    except Exception as e:
-        print(f"Groq API Error: {e}")
-        # Try qwen fallback on Groq if first model failed with exception
-        try:
-            client = get_groq_client()
-            res_alt = client.chat.completions.create(
-                model="qwen/qwen3.8-27b",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user",   "content": user_prompt},
-                ],
-                max_tokens=max_tokens,
-                temperature=0.3,
-            )
-            content_alt = (res_alt.choices[0].message.content or "").strip()
-            if content_alt:
-                return content_alt
-        except Exception:
-            pass
-
-        if GEMINI_API_KEY:
+    if GROQ_API_KEY and Groq is not None:
+        for model_name in (MODEL, GROQ_FALLBACK_MODEL):
             try:
-                client = get_gemini_client()
-                prompt = f"System: {system_prompt}\n\nUser: {user_prompt}"
-                response = client.generate_content(prompt, generation_config=genai.types.GenerationConfig(max_output_tokens=max_tokens, temperature=0.3))
-                return response.text.strip()
-            except Exception as e2:
-                print(f"Gemini API Error: {e2}")
+                client = get_groq_client()
+                response = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    max_tokens=max_tokens,
+                    temperature=0.3,
+                )
+                content = (response.choices[0].message.content or "").strip()
+                if content:
+                    return content
+            except Exception as e:
+                print(f"Groq API Error ({model_name}): {e}")
 
-        return "I understand your reported symptoms. Based on clinical triage guidelines, please monitor your symptoms closely, ensure adequate hydration and rest, and consult a qualified medical professional if symptoms persist or worsen."
+    if GEMINI_API_KEY and genai is not None:
+        try:
+            client = get_gemini_client()
+            prompt = f"System: {system_prompt}\n\nUser: {user_prompt}"
+            response = client.generate_content(
+                prompt,
+                generation_config=genai.types.GenerationConfig(
+                    max_output_tokens=max_tokens,
+                    temperature=0.3,
+                ),
+            )
+            content = (response.text or "").strip()
+            if content:
+                return content
+        except Exception as e2:
+            print(f"Gemini API Error: {e2}")
+
+    return "I understand your reported symptoms. Based on clinical triage guidelines, please monitor your symptoms closely, ensure adequate hydration and rest, and consult a qualified medical professional if symptoms persist or worsen."
 
 
 def chat_json(system_prompt: str, user_prompt: str, max_tokens: int = 1024) -> dict:

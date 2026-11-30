@@ -400,6 +400,9 @@ Exposure History:
 Medical History:
 {medical_history_summary}
 
+Candidate Conditions & Evidence Scores:
+{preliminary_summary}
+
 MEDICAL KNOWLEDGE CONTEXT:
 {medical_context}
 
