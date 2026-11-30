@@ -31,3 +31,4 @@ python-multipart
 python-dotenv
 pydantic
 httpx
+minio
