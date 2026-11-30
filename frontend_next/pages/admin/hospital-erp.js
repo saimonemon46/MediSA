@@ -1,0 +1,210 @@
+import React, { useState, useEffect } from 'react';
+import Layout from '../../components/Layout';
+import { getDjangoBase } from '../../lib/api';
+
+export default function AdminHospitalErp() {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState('all');
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const fetchErpData = () => {
+    setLoading(true);
+    fetch(`${getDjangoBase()}/admin/hospital-erp`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) {
+          setData(res);
+        }
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    fetchErpData();
+  }, []);
+
+  const handleUpdateBeds = (deptId, newOccupied) => {
+    fetch(`${getDjangoBase()}/admin/hospital-erp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        department_id: deptId,
+        occupied_beds: Math.max(0, newOccupied)
+      })
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) {
+          setStatusMsg('Hospital bed occupancy updated.');
+          fetchErpData();
+        }
+      });
+  };
+
+  const handleAssignWard = (item) => {
+    fetch(`${getDjangoBase()}/admin/hospital-erp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'assign_ward',
+        ticket: item.ticket,
+        recommended_specialist: item.recommended_specialist
+      })
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) {
+          setStatusMsg(res.message || `Assigned ${item.ticket} to ward.`);
+          fetchErpData();
+        }
+      });
+  };
+
+  const filteredQueue = data?.live_queue?.filter((item) => {
+    if (filter === 'all') return true;
+    return item.urgency === filter;
+  }) || [];
+
+  return (
+    <Layout activePage="admin-hospital-erp">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Hospital ERP & Real-Time Intake Board</h1>
+          <p className="page-subtitle">Multi-ward bed allocation, emergency triage queue intake, and clinical department capacity</p>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="alert alert-success" style={{ marginBottom: '20px' }}>
+          {statusMsg}
+          <button style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer' }} onClick={() => setStatusMsg('')}>✕</button>
+        </div>
+      )}
+
+      {/* Hospital Ward Bed Occupancy Cards */}
+      <h3 style={{ marginBottom: '16px', fontSize: '18px' }}>🏥 Ward & Department Bed Capacity</h3>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px', marginBottom: '32px' }}>
+        {data?.departments?.map((dept) => {
+          const isHigh = dept.occupancy_percentage >= 80;
+          return (
+            <div key={dept.id} className="card bed-dept-card">
+              <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: '15px' }}>{dept.name}</strong>
+                <span className={`status-pill ${isHigh ? 'status-cancelled' : 'status-confirmed'}`}>
+                  {dept.occupancy_percentage}% Occupied
+                </span>
+              </div>
+              <div className="card-body">
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+                  <span>Occupied: <strong>{dept.occupied_beds}</strong> / {dept.total_beds}</span>
+                  <span style={{ color: 'var(--ink-muted)' }}>Avail: {dept.available_beds} beds</span>
+                </div>
+                <div className="progress-bar-container" style={{ height: '8px', marginBottom: '14px' }}>
+                  <div
+                    className="progress-bar-fill"
+                    style={{
+                      width: `${dept.occupancy_percentage}%`,
+                      background: isHigh ? 'var(--red-urgent)' : 'var(--teal)'
+                    }}
+                  ></div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
+                  <span style={{ color: 'var(--ink-muted)' }}>Head: {dept.head_doctor}</span>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      className="btn-tiny"
+                      title="Discharge patient"
+                      onClick={() => handleUpdateBeds(dept.id, dept.occupied_beds - 1)}
+                    >
+                      -1 Bed
+                    </button>
+                    <button
+                      className="btn-tiny btn-tiny-primary"
+                      title="Admit patient"
+                      disabled={dept.occupied_beds >= dept.total_beds}
+                      onClick={() => handleUpdateBeds(dept.id, dept.occupied_beds + 1)}
+                    >
+                      +1 Admit
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Live Emergency Triage Intake Queue */}
+      <div className="card">
+        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <h3 className="card-title">🚨 Real-Time Emergency Triage Intake Stream</h3>
+            <small style={{ color: 'var(--ink-muted)' }}>Live intake feed connected to patient AI triage reports</small>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px' }}>
+            {['all', 'urgent', 'high', 'medium', 'low'].map((f) => (
+              <button
+                key={f}
+                className={`btn-tab ${filter === f ? 'active' : ''}`}
+                onClick={() => setFilter(f)}
+              >
+                {f.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="card-body" style={{ padding: 0 }}>
+          {loading ? (
+            <div style={{ padding: '30px', textAlign: 'center' }}>Streaming triage cases...</div>
+          ) : filteredQueue.length === 0 ? (
+            <div className="empty-state">No triage intake cases found matching this urgency filter.</div>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Patient Name</th>
+                  <th>Urgency</th>
+                  <th>Condition Inferred</th>
+                  <th>Key Symptoms</th>
+                  <th>Recommended Specialist</th>
+                  <th>Intake Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredQueue.map((item) => (
+                  <tr key={item.id}>
+                    <td><code>{item.ticket}</code></td>
+                    <td><strong>{item.patient_name}</strong></td>
+                    <td>
+                      <span className={`urgency-tag tag-${item.urgency}`}>
+                        {item.urgency.toUpperCase()}
+                      </span>
+                    </td>
+                    <td><strong>{item.condition}</strong></td>
+                    <td style={{ maxWidth: '220px' }}>
+                      <small>{item.symptoms}</small>
+                    </td>
+                    <td>{item.recommended_specialist}</td>
+                    <td>
+                      <button
+                        className="btn btn-sm btn-primary"
+                        onClick={() => handleAssignWard(item)}
+                      >
+                        Assign Ward
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </Layout>
+  );
+}

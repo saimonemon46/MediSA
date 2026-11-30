@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, fmtTime, getDjangoBase } from '../lib/api';
+import { getUser, fmtDate, fmtTime, getDjangoBase, getFamilyQueryParam } from '../lib/api';
 
 export default function Appointments() {
   const [appointments, setAppointments] = useState([]);
@@ -11,34 +11,22 @@ export default function Appointments() {
     const u = getUser();
     if (!u) return;
 
-    fetch(`${getDjangoBase()}/appointments?user_id=${u.id}`)
+    fetch(`${getDjangoBase()}/appointments?user_id=${u.id}${getFamilyQueryParam('&')}`)
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.appointments)) {
           setAppointments(data.appointments);
         }
       })
-      .catch(() => {
-        // Demo fallback
-        setAppointments([
-          {
-            id: 1,
-            doctor_name: 'Dr. Nasrin Islam',
-            specialization: 'Medicine Specialist',
-            hospital: 'Square Hospital',
-            location: 'Dhaka',
-            contact: '+8801722222222',
-            appointment_date: new Date(Date.now() + 2 * 86400000).toISOString(),
-            status: 'confirmed',
-            notes: 'Follow-up consultation for persistent viral fever and lab review.',
-          },
-        ]);
-      })
+      .catch(() => setAppointments([]))
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     loadAppointments();
+    const onProfileChange = () => loadAppointments();
+    window.addEventListener('medisa:profile-changed', onProfileChange);
+    return () => window.removeEventListener('medisa:profile-changed', onProfileChange);
   }, []);
 
   const updateStatus = async (id, status) => {

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, getDjangoBase } from '../lib/api';
+import { getUser, fmtDate, getDjangoBase, getFamilyQueryParam } from '../lib/api';
 
 // Safe parser for symptoms
 const parseSymptoms = (raw) => {
@@ -55,35 +55,26 @@ export default function Reports() {
   const [selectedReport, setSelectedReport] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const loadReports = () => {
     const u = getUser();
-    if (u) {
-      fetch(`${getDjangoBase()}/reports?user_id=${u.id}`)
-        .then((r) => r.json())
-        .then((data) => {
-          if (data.success && Array.isArray(data.reports)) {
-            setReports(data.reports);
-          }
-        })
-        .catch(() => {
-          // Demo fallback
-          setReports([
-            {
-              id: 1,
-              session_id: 'SESS-DEMO-001',
-              possible_condition: 'Viral Syndrome / Probable Dengue',
-              urgency: 'medium',
-              recommended_specialist: 'Medicine Specialist',
-              reasoning: 'Acute high fever, retro-orbital headache, and generalized body aches during monsoon season in Dhaka strongly match viral exanthem / Dengue fever.',
-              guidance: 'Stay well hydrated with oral rehydration solution. Monitor platelet count if fever persists beyond 3 days. Avoid NSAIDs; use paracetamol.',
-              explanation: 'Your reported symptoms indicate a systemic viral infection. Please consult a physician and get a complete blood count (CBC) test.',
-              symptoms_listed: ['High fever', 'Persistent headache', 'Body aches'],
-              created_at: new Date(Date.now() - 3 * 86400000).toISOString(),
-            },
-          ]);
-        })
-        .finally(() => setLoading(false));
-    }
+    if (!u) return;
+    setLoading(true);
+    fetch(`${getDjangoBase()}/reports?user_id=${u.id}${getFamilyQueryParam('&')}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.reports)) {
+          setReports(data.reports);
+        }
+      })
+      .catch(() => setReports([]))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadReports();
+    const onProfileChange = () => loadReports();
+    window.addEventListener('medisa:profile-changed', onProfileChange);
+    return () => window.removeEventListener('medisa:profile-changed', onProfileChange);
   }, []);
 
   // Compute parsed details for currently selected report
@@ -362,6 +353,41 @@ export default function Reports() {
                   </h4>
                   <p style={{ whiteSpace: 'pre-line', margin: 0, color: '#475569' }}>
                     {selectedReport.explanation}
+                  </p>
+                </div>
+              )}
+
+              {/* Ranked Differential Diagnoses */}
+              {Array.isArray(selectedReport.differential_diagnoses) && selectedReport.differential_diagnoses.length > 0 && (
+                <div className="report-section mb-16">
+                  <h4 style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '10px' }}>
+                    <span>📊</span> Differential Diagnosis Ranking
+                  </h4>
+                  {selectedReport.differential_diagnoses.map((dx, idx) => (
+                    <div key={idx} className="diff-dx-row">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
+                        <strong>#{dx.rank || idx + 1} {dx.condition}</strong>
+                        <span className="badge badge-low">
+                          {typeof dx.confidence === 'number' ? `${Math.round(dx.confidence * 100)}% confidence` : (dx.likelihood_category || 'moderate')}
+                        </span>
+                      </div>
+                      {dx.reasoning && (
+                        <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{dx.reasoning}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Urgency Assessment */}
+              {selectedReport.urgency_assessment?.immediate_actions && (
+                <div className="report-section mb-16">
+                  <h4 style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>⏱️</span> Urgency Timeline ({selectedReport.urgency_assessment.urgency_level || 'ROUTINE'})
+                  </h4>
+                  <p style={{ margin: 0, color: '#475569', fontSize: '13px' }}>
+                    {selectedReport.urgency_assessment.immediate_actions}
+                    {selectedReport.urgency_assessment.follow_up_timeline ? ` • Follow-up: ${selectedReport.urgency_assessment.follow_up_timeline}` : ''}
                   </p>
                 </div>
               )}

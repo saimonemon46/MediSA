@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, getDjangoBase } from '../lib/api';
+import { getUser, fmtDate, getDjangoBase, getFamilyQueryParam } from '../lib/api';
 
 export default function Dashboard() {
   const [stats, setStats] = useState({
@@ -10,51 +10,55 @@ export default function Dashboard() {
     medications: 0,
     appointments: 0,
     recent_reports: [],
+    latest_vitals: null,
+    next_appointment: null
   });
+  const [activeMeds, setActiveMeds] = useState([]);
   const [user, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const loadDashboard = () => {
     const u = getUser();
-    if (u) {
-      setCurrentUser(u);
-      fetch(`${getDjangoBase()}/dashboard?user_id=${u.id}`)
-        .then((r) => r.json())
-        .then((data) => {
-          if (data.success) {
-            setStats(data);
-          }
-        })
-        .catch(() => {
-          // Demo fallback data
-          setStats({
-            sessions: 2,
-            reports: 1,
-            medications: 2,
-            appointments: 1,
-            recent_reports: [
-              {
-                id: 1,
-                created_at: new Date().toISOString(),
-                possible_condition: 'Viral Syndrome / Probable Dengue',
-                urgency: 'medium',
-              },
-            ],
-          });
-        })
-        .finally(() => setLoading(false));
-    }
+    if (!u) return;
+    setCurrentUser(u);
+    setLoading(true);
+    const famQ = getFamilyQueryParam('&');
+
+    Promise.all([
+      fetch(`${getDjangoBase()}/dashboard?user_id=${u.id}${famQ}`).then((r) => r.json()),
+      fetch(`${getDjangoBase()}/medications?user_id=${u.id}${famQ}`).then((r) => r.json()),
+    ])
+      .then(([dashData, medsData]) => {
+        if (dashData?.success) {
+          setStats(dashData);
+        }
+        if (medsData?.success && Array.isArray(medsData.medications)) {
+          setActiveMeds(medsData.medications);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadDashboard();
+    const onProfileChange = () => loadDashboard();
+    window.addEventListener('medisa:profile-changed', onProfileChange);
+    return () => window.removeEventListener('medisa:profile-changed', onProfileChange);
   }, []);
 
   return (
     <Layout activePage="dashboard">
       <div className="page-header">
-        <h1>
-          Good day, <span>{user?.first_name || 'there'}</span>
-        </h1>
-        <p>Here's your comprehensive healthcare summary</p>
+        <div>
+          <h1>
+            Good day, <span>{user?.first_name || 'there'}</span>
+          </h1>
+          <p>Here's your comprehensive healthcare & personalization summary</p>
+        </div>
       </div>
 
+      {/* Stats KPI Row */}
       <div className="stats-row">
         <div className="stat-card">
           <div className="stat-label">Triage Sessions</div>
@@ -78,14 +82,31 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="alert alert-info mb-24" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-        <div>
-          <span style={{ marginRight: '8px', fontWeight: 'bold' }}>◎</span>
-          <span>Start a new AI symptom check backed by medical retrieval & multi-turn clinical reasoning.</span>
+      {/* Personalization & Vitals Alert Row */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '16px', marginBottom: '24px' }}>
+        <div className="alert alert-info" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: 0 }}>
+          <div>
+            <span style={{ marginRight: '8px', fontWeight: 'bold' }}>◎</span>
+            <span>Start a new AI symptom check backed by medical retrieval & multi-turn clinical reasoning.</span>
+          </div>
+          <Link href="/symptom-chat" className="btn-primary" style={{ padding: '8px 16px', fontSize: '14px', whiteSpace: 'nowrap' }}>
+            Start Triage Now
+          </Link>
         </div>
-        <Link href="/symptom-chat" className="btn-primary" style={{ padding: '8px 16px', fontSize: '14px' }}>
-          Start Triage Now
-        </Link>
+
+        <div className="vitals-quick-card" style={{ background: '#fff', border: '1px solid var(--border)', borderRadius: '12px', padding: '14px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div style={{ fontSize: '12px', color: 'var(--ink-muted)', fontWeight: 'bold' }}>MY LATEST VITALS</div>
+            <div style={{ fontSize: '16px', fontWeight: 'bold', marginTop: '2px' }}>
+              {stats.latest_vitals
+                ? `BP: ${stats.latest_vitals.bp || '—'} mmHg • BMI: ${stats.latest_vitals.bmi || '—'}`
+                : 'No vitals logged yet'}
+            </div>
+          </div>
+          <Link href="/vitals" className="btn-outline" style={{ padding: '6px 12px', fontSize: '13px' }}>
+            Track Vitals →
+          </Link>
+        </div>
       </div>
 
       <div className="grid-2">
@@ -139,27 +160,37 @@ export default function Dashboard() {
               <Link href="/symptom-chat" className="btn-ghost" style={{ textAlign: 'center', padding: '12px 8px' }}>
                 ◎ AI Triage
               </Link>
+              <Link href="/vitals" className="btn-ghost" style={{ textAlign: 'center', padding: '12px 8px' }}>
+                ♥ Vitals & BMI
+              </Link>
               <Link href="/documents" className="btn-ghost" style={{ textAlign: 'center', padding: '12px 8px' }}>
                 ⬡ Prescription OCR
               </Link>
               <Link href="/doctors" className="btn-ghost" style={{ textAlign: 'center', padding: '12px 8px' }}>
                 ⊕ Find Doctors
               </Link>
-              <Link href="/research-evaluation" className="btn-ghost" style={{ textAlign: 'center', padding: '12px 8px' }}>
-                ◫ FRAG Benchmark
-              </Link>
             </div>
           </div>
 
           <div className="card">
             <div className="card-title">Active Medication Reminders</div>
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-              <span className="med-pill">◇ Paracetamol 500mg · Three times daily</span>
-              <span className="med-pill">◇ Oral Rehydration Salts (ORS) · As needed</span>
-            </div>
-            <div style={{ marginTop: '16px' }}>
+            {activeMeds.length === 0 ? (
+              <p className="text-muted" style={{ fontSize: '13px' }}>No active medications scheduled.</p>
+            ) : (
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                {activeMeds.slice(0, 6).map((m) => (
+                  <span key={m.id} className="med-pill">
+                    ◇ {m.medicine_name} {m.dosage ? `${m.dosage} ` : ''}· {m.frequency?.replace(/_/g, ' ')}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div style={{ marginTop: '16px', display: 'flex', gap: '16px' }}>
               <Link href="/medications" style={{ fontSize: '13px', color: 'var(--teal)' }}>
                 Manage medication schedule →
+              </Link>
+              <Link href="/pill-tracker" style={{ fontSize: '13px', color: 'var(--teal)' }}>
+                Daily pill tracker →
               </Link>
             </div>
           </div>

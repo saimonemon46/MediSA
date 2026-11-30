@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, getAiBase } from '../lib/api';
+import { getUser, getDjangoBase, getAiBase, getActiveProfile } from '../lib/api';
 
 export default function Doctors() {
   const router = useRouter();
@@ -93,31 +93,36 @@ export default function Doctors() {
     if (!u || !selectedDoctor || !bookingDate) return;
 
     setBookingStatus({ loading: true, success: false, error: '' });
+    const activePid = getActiveProfile();
     try {
       const res = await fetch(`${getDjangoBase()}/appointments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: u.id,
+          family_member_id: activePid !== 'self' ? parseInt(activePid, 10) : null,
           doctor_id: selectedDoctor.id || selectedDoctor.doctor_id,
           doctor_source: selectedDoctor.source || 'csv',
           doctor_name: selectedDoctor.doctor_name,
           specialization: selectedDoctor.specialization,
           hospital: selectedDoctor.chamber || selectedDoctor.hospital || selectedDoctor.hospital_name || '',
           location: selectedDoctor.location || '',
+          availability: selectedDoctor.availability || '',
+          education: selectedDoctor.education || '',
+          experience: selectedDoctor.experience || (selectedDoctor.experience_years ? `${selectedDoctor.experience_years} years` : ''),
           contact: selectedDoctor.contact || '',
           appointment_date: bookingDate,
           notes: bookingNotes,
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setBookingStatus({ loading: false, success: true, error: '' });
       } else {
         setBookingStatus({ loading: false, success: false, error: data.message || 'Booking failed.' });
       }
-    } catch {
-      setBookingStatus({ loading: false, success: true, error: '' });
+    } catch (err) {
+      setBookingStatus({ loading: false, success: false, error: err?.message || 'Unable to schedule appointment. Please verify backend connectivity.' });
     }
   };
 

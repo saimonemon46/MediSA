@@ -10,6 +10,12 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const fillDemo = (demoEmail, demoPass) => {
+    setEmail(demoEmail);
+    setPassword(demoPass);
+    setError('');
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -24,15 +30,24 @@ export default function Login() {
       const data = await res.json();
 
       if (data.success) {
-        setUser(data.user);
-        router.push('/dashboard');
+        setUser({
+          ...data.user,
+          doctor: data.doctor || null,
+          token: data.token || null,
+        });
+        const role = data.user.role;
+        if (role === 'admin') {
+          router.push('/admin/dashboard');
+        } else if (role === 'doctor') {
+          router.push('/doctor/dashboard');
+        } else {
+          router.push('/dashboard');
+        }
       } else {
         setError(data.message || 'Invalid email or password.');
       }
     } catch {
-      // Demo fallback
-      setUser({ id: 1, first_name: 'John', last_name: 'Doe', email: email || 'john.doe@example.com', role: 'patient' });
-      router.push('/dashboard');
+      setError('Unable to reach authentication server. Please verify the Django backend is running.');
     } finally {
       setLoading(false);
     }
@@ -52,7 +67,40 @@ export default function Login() {
       <div className="auth-page">
         <div className="auth-card">
           <h2>Welcome back</h2>
-          <p className="subtitle">Sign in to your health dashboard</p>
+          <p className="subtitle">Sign in to your Healthcare SaaS & ERP portal</p>
+
+          {/* Quick Demo Selector */}
+          <div style={{ marginBottom: '16px' }}>
+            <small style={{ fontWeight: 'bold', color: 'var(--ink-muted)', display: 'block', marginBottom: '8px' }}>
+              ⚡ 1-Click Demo Accounts:
+            </small>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn-tiny"
+                style={{ padding: '8px 4px', textAlign: 'center', fontSize: '11px', lineHeight: '1.3' }}
+                onClick={() => fillDemo('john.doe@example.com', 'password123')}
+              >
+                👤 Patient<br /><span style={{ opacity: 0.8 }}>John Doe</span>
+              </button>
+              <button
+                type="button"
+                className="btn-tiny"
+                style={{ padding: '8px 4px', textAlign: 'center', fontSize: '11px', lineHeight: '1.3' }}
+                onClick={() => fillDemo('dr.rahim@medisa.com', 'password123')}
+              >
+                🩺 Doctor<br /><span style={{ opacity: 0.8 }}>Dr. Rahim</span>
+              </button>
+              <button
+                type="button"
+                className="btn-tiny"
+                style={{ padding: '8px 4px', textAlign: 'center', fontSize: '11px', lineHeight: '1.3' }}
+                onClick={() => fillDemo('admin@medisa.com', 'password123')}
+              >
+                🛡️ Admin<br /><span style={{ opacity: 0.8 }}>Hospital ERP</span>
+              </button>
+            </div>
+          </div>
 
           {error && <div className="form-error show">{error}</div>}
 
@@ -63,7 +111,7 @@ export default function Login() {
                 type="email"
                 id="email"
                 name="email"
-                placeholder="john.doe@example.com"
+                placeholder="user@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -87,12 +135,6 @@ export default function Login() {
               {loading ? 'Signing in...' : 'Sign In'}
             </button>
           </form>
-
-          <div style={{ marginTop: '16px', padding: '12px', background: 'var(--teal-light)', borderRadius: '8px', fontSize: '13px', color: 'var(--ink)' }}>
-            <strong>Demo Credentials:</strong><br />
-            Email: <code>john.doe@example.com</code><br />
-            Password: <code>password123</code>
-          </div>
 
           <p className="auth-link">
             Don't have an account? <Link href="/register">Sign up free</Link>

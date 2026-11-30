@@ -5,6 +5,7 @@ import { setUser, getDjangoBase } from '../lib/api';
 
 export default function Register() {
   const router = useRouter();
+  const [role, setRole] = useState('patient');
   const [formData, setFormData] = useState({
     first_name: '',
     last_name: '',
@@ -13,6 +14,8 @@ export default function Register() {
     dob: '',
     password: '',
     password2: '',
+    specialization: 'General Medicine',
+    hospital: 'Dhaka Medical College Hospital',
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -36,29 +39,33 @@ export default function Register() {
 
     setLoading(true);
     try {
+      const payload = {
+        ...formData,
+        role
+      };
       const res = await fetch(`${getDjangoBase()}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
 
       if (data.success) {
-        setUser(data.user);
-        router.push('/dashboard');
+        setUser({
+          ...data.user,
+          doctor: data.doctor || null,
+          token: data.token || null,
+        });
+        if (role === 'doctor') {
+          router.push('/doctor/dashboard');
+        } else {
+          router.push('/dashboard');
+        }
       } else {
         setError(data.message || 'Registration failed.');
       }
     } catch {
-      // Demo fallback
-      setUser({
-        id: 99,
-        first_name: formData.first_name,
-        last_name: formData.last_name,
-        email: formData.email,
-        role: 'patient',
-      });
-      router.push('/dashboard');
+      setError('Unable to reach registration server. Please verify the Django backend is running.');
     } finally {
       setLoading(false);
     }
@@ -76,9 +83,29 @@ export default function Register() {
       </nav>
 
       <div className="auth-page">
-        <div className="auth-card">
-          <h2>Create account</h2>
-          <p className="subtitle">Your personal health assistant starts here</p>
+        <div className="auth-card" style={{ maxWidth: '540px' }}>
+          <h2>Join MediSA Healthcare</h2>
+          <p className="subtitle">Select your account type to get started</p>
+
+          {/* Account Role Selector */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '20px' }}>
+            <button
+              type="button"
+              className={`btn-tab ${role === 'patient' ? 'active' : ''}`}
+              style={{ padding: '12px', fontSize: '14px', borderRadius: '8px' }}
+              onClick={() => setRole('patient')}
+            >
+              👤 Patient Account
+            </button>
+            <button
+              type="button"
+              className={`btn-tab ${role === 'doctor' ? 'active' : ''}`}
+              style={{ padding: '12px', fontSize: '14px', borderRadius: '8px' }}
+              onClick={() => setRole('doctor')}
+            >
+              🩺 Doctor / Clinician
+            </button>
+          </div>
 
           {error && <div className="form-error show">{error}</div>}
 
@@ -90,7 +117,7 @@ export default function Register() {
                   type="text"
                   id="first_name"
                   name="first_name"
-                  placeholder="Rahim"
+                  placeholder="John"
                   value={formData.first_name}
                   onChange={handleChange}
                   required
@@ -102,13 +129,43 @@ export default function Register() {
                   type="text"
                   id="last_name"
                   name="last_name"
-                  placeholder="Uddin"
+                  placeholder="Doe"
                   value={formData.last_name}
                   onChange={handleChange}
                   required
                 />
               </div>
             </div>
+
+            {role === 'doctor' && (
+              <div className="grid-2" style={{ background: 'var(--teal-light)', padding: '12px', borderRadius: '8px', marginBottom: '14px' }}>
+                <div className="form-group">
+                  <label htmlFor="specialization">Medical Specialization</label>
+                  <input
+                    type="text"
+                    id="specialization"
+                    name="specialization"
+                    placeholder="e.g. Cardiology, Neurology"
+                    value={formData.specialization}
+                    onChange={handleChange}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="hospital">Hospital / Chamber</label>
+                  <input
+                    type="text"
+                    id="hospital"
+                    name="hospital"
+                    placeholder="e.g. Square Hospital"
+                    value={formData.hospital}
+                    onChange={handleChange}
+                    required
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="form-group">
               <label htmlFor="email">Email address</label>
               <input
@@ -121,54 +178,61 @@ export default function Register() {
                 required
               />
             </div>
-            <div className="form-group">
-              <label htmlFor="phone">Phone number</label>
-              <input
-                type="tel"
-                id="phone"
-                name="phone"
-                placeholder="+880 1712 345678"
-                value={formData.phone}
-                onChange={handleChange}
-              />
+
+            <div className="grid-2">
+              <div className="form-group">
+                <label htmlFor="phone">Phone number</label>
+                <input
+                  type="tel"
+                  id="phone"
+                  name="phone"
+                  placeholder="+880 1712 345678"
+                  value={formData.phone}
+                  onChange={handleChange}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="dob">Date of birth</label>
+                <input
+                  type="date"
+                  id="dob"
+                  name="dob"
+                  value={formData.dob}
+                  onChange={handleChange}
+                />
+              </div>
             </div>
-            <div className="form-group">
-              <label htmlFor="dob">Date of birth</label>
-              <input
-                type="date"
-                id="dob"
-                name="dob"
-                value={formData.dob}
-                onChange={handleChange}
-              />
+
+            <div className="grid-2">
+              <div className="form-group">
+                <label htmlFor="password">Password</label>
+                <input
+                  type="password"
+                  id="password"
+                  name="password"
+                  placeholder="Min 8 characters"
+                  value={formData.password}
+                  onChange={handleChange}
+                  required
+                  minLength={8}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="password2">Confirm password</label>
+                <input
+                  type="password"
+                  id="password2"
+                  name="password2"
+                  placeholder="Repeat password"
+                  value={formData.password2}
+                  onChange={handleChange}
+                  required
+                />
+              </div>
             </div>
-            <div className="form-group">
-              <label htmlFor="password">Password</label>
-              <input
-                type="password"
-                id="password"
-                name="password"
-                placeholder="Minimum 8 characters"
-                value={formData.password}
-                onChange={handleChange}
-                required
-                minLength={8}
-              />
-            </div>
-            <div className="form-group">
-              <label htmlFor="password2">Confirm password</label>
-              <input
-                type="password"
-                id="password2"
-                name="password2"
-                placeholder="Repeat password"
-                value={formData.password2}
-                onChange={handleChange}
-                required
-              />
-            </div>
+
             <button type="submit" className="btn-submit" disabled={loading}>
-              {loading ? 'Creating account...' : 'Create Account'}
+              {loading ? 'Creating account...' : `Create ${role === 'doctor' ? 'Doctor' : 'Patient'} Account`}
             </button>
           </form>
 

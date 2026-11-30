@@ -54,7 +54,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="features">
+      <section id="features" className="features">
         <div className="feature-grid">
           <div className="feature-card">
             <div className="feature-icon">◎</div>
@@ -91,7 +91,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="how-it-works">
+      <section id="how-it-works" className="how-it-works">
         <h2>How it works</h2>
         <div className="steps">
           <div className="step">
@@ -120,8 +120,72 @@ export default function Home() {
         </div>
       </section>
 
-      <footer style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--ink-muted)', fontSize: '14px', borderTop: '1px solid var(--border)' }}>
-        MediSA Healthcare Assistant Platform · Powered by Next.js, Django & FastAPI
+      <footer className="footer">
+        <div className="footer-inner">
+          <div className="footer-grid">
+            <div className="footer-col footer-col-brand">
+              <Link href="/" className="footer-brand">
+                Medi<span>SA</span>
+              </Link>
+              <p className="footer-desc">
+                AI-powered medical triage, prescription OCR, and Federated RAG (FRAG)
+                healthcare coordination tailored for Bangladeshi clinical pathways.
+              </p>
+              <div className="footer-stack" aria-label="Platform architecture">
+                <span>Next.js</span>
+                <span>Django REST</span>
+                <span>FastAPI</span>
+                <span>LangGraph</span>
+                <span>FRAG</span>
+              </div>
+            </div>
+
+            <nav className="footer-col" aria-label="Patient portal">
+              <h4>Patient Care</h4>
+              <ul>
+                <li><Link href="/register">Start Health Check</Link></li>
+                <li><Link href="/symptom-chat">AI Symptom Triage</Link></li>
+                <li><Link href="/doctors">Doctor Finder</Link></li>
+                <li><Link href="/pill-tracker">Pill Tracker</Link></li>
+                <li><Link href="/dashboard">Patient Dashboard</Link></li>
+              </ul>
+            </nav>
+
+            <nav className="footer-col" aria-label="Clinical and research">
+              <h4>Clinical &amp; Research</h4>
+              <ul>
+                <li><Link href="/research-evaluation">FRAG Evaluation</Link></li>
+                <li><Link href="/doctor/dashboard">Clinician Workspace</Link></li>
+                <li><Link href="/admin/dashboard">Hospital Admin ERP</Link></li>
+                <li><Link href="/login">Sign In</Link></li>
+              </ul>
+            </nav>
+
+            <div className="footer-col footer-col-safety">
+              <h4>Clinical Safety</h4>
+              <div className="footer-disclaimer">
+                <span className="footer-disclaimer-badge">Medical Notice</span>
+                <p>
+                  MediSA provides AI-assisted triage and is not a substitute for
+                  professional medical diagnosis. In an emergency, call{' '}
+                  <strong>999</strong> or visit the nearest hospital immediately.
+                </p>
+              </div>
+              <a href="#features" className="footer-jump">Explore capabilities ↓</a>
+            </div>
+          </div>
+
+          <div className="footer-bottom">
+            <p>
+              © {new Date().getFullYear()} MediSA Healthcare Assistant Platform · Privacy-Preserving Federated RAG
+            </p>
+            <div className="footer-bottom-links">
+              <a href="#how-it-works">How it works</a>
+              <Link href="/research-evaluation">Hospital Partitions</Link>
+              <a href="#">Back to top ↑</a>
+            </div>
+          </div>
+        </div>
       </footer>
     </>
   );

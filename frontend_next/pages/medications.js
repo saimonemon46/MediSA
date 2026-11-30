@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, getDjangoBase } from '../lib/api';
+import { getUser, fmtDate, getDjangoBase, getActiveProfile, getFamilyQueryParam } from '../lib/api';
 
 export default function Medications() {
   const [medications, setMedications] = useState([]);
@@ -19,47 +19,29 @@ export default function Medications() {
     const u = getUser();
     if (!u) return;
 
-    fetch(`${getDjangoBase()}/medications?user_id=${u.id}`)
+    fetch(`${getDjangoBase()}/medications?user_id=${u.id}${getFamilyQueryParam('&')}`)
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.medications)) {
           setMedications(data.medications);
         }
       })
-      .catch(() => {
-        // Demo fallback
-        setMedications([
-          {
-            id: 1,
-            medicine_name: 'Paracetamol',
-            dosage: '500mg',
-            frequency: 'three_times',
-            start_date: new Date().toISOString(),
-            instructions: 'Take after meals for fever relief. Maximum 3000mg/day.',
-            active: 1,
-          },
-          {
-            id: 2,
-            medicine_name: 'Oral Rehydration Salts (ORS)',
-            dosage: '1 sachet in 500ml water',
-            frequency: 'as_needed',
-            start_date: new Date().toISOString(),
-            instructions: 'Sip continuously throughout the day for electrolyte replenishment.',
-            active: 1,
-          },
-        ]);
-      })
+      .catch(() => setMedications([]))
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     loadMedications();
+    const onProfileChange = () => loadMedications();
+    window.addEventListener('medisa:profile-changed', onProfileChange);
+    return () => window.removeEventListener('medisa:profile-changed', onProfileChange);
   }, []);
 
   const handleAddSubmit = async (e) => {
     e.preventDefault();
     const u = getUser();
     if (!u || !newMed.medicine_name) return;
+    const activePid = getActiveProfile();
 
     try {
       await fetch(`${getDjangoBase()}/medications`, {
@@ -67,6 +49,7 @@ export default function Medications() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: u.id,
+          family_member_id: activePid !== 'self' ? parseInt(activePid, 10) : null,
           ...newMed,
         }),
       });
