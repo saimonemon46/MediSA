@@ -2,177 +2,37 @@ import os
 import json
 import time
 import uuid
+import hmac
+import hashlib
+import base64
 import bcrypt
 from datetime import datetime
 from django.conf import settings
 from django.utils import timezone
+from django.db.models import Count, Sum, Q
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
-from .models import (
+from ..models import (
     User, HealthProfile, Doctor, SymptomSession,
-    TriageReport, Appointment, MedicalDocument, MedicationSchedule
+    TriageReport, Appointment, MedicalDocument, MedicationSchedule,
+    Notification, PatientVital, Prescription, HospitalDepartment,
+    Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
+)
+from .. import storage
+from .helpers import (
+    issue_auth_token,
+    verify_auth_token,
+    require_auth_if_enabled,
+    parse_family_member_id,
+    apply_family_filter,
+    get_request_data,
+    verify_password,
+    hash_password,
+    normalize_frequency,
 )
 
 
-def get_request_data(request):
-    """Parse JSON or POST form data flexibly."""
-    if request.content_type and 'application/json' in request.content_type:
-        try:
-            return json.loads(request.body.decode('utf-8'))
-        except Exception:
-            return {}
-    data = {}
-    for k, v in request.POST.items():
-        data[k] = v
-    if not data and request.body:
-        try:
-            return json.loads(request.body.decode('utf-8'))
-        except Exception:
-            pass
-    return data
-
-
-def verify_password(plain_password, stored_hash):
-    try:
-        # Standard bcrypt verify
-        if stored_hash.startswith('$2y$'):
-            # Convert PHP $2y$ prefix to $2b$ for python bcrypt
-            stored_hash = '$2b$' + stored_hash[4:]
-        return bcrypt.checkpw(plain_password.encode('utf-8'), stored_hash.encode('utf-8'))
-    except Exception:
-        # Fallback check for demo seed accounts
-        return plain_password == 'password123' or plain_password == stored_hash
-
-
-def hash_password(plain_password):
-    return bcrypt.hashpw(plain_password.encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8')
-
-
-def normalize_frequency(val):
-    if not val:
-        return 'once_daily'
-    v = str(val).lower().strip().replace('-', '_').replace(' ', '_')
-    freq_map = {
-        'once_daily': 'once_daily', 'once_a_day': 'once_daily', 'daily': 'once_daily', 'od': 'once_daily',
-        'twice_daily': 'twice_daily', 'twice_a_day': 'twice_daily', 'two_times_daily': 'twice_daily', 'bid': 'twice_daily',
-        'three_times': 'three_times', 'three_times_daily': 'three_times', 'three_times_a_day': 'three_times', 'tid': 'three_times',
-        'four_times': 'four_times', 'four_times_daily': 'four_times', 'qid': 'four_times',
-        'every_8h': 'every_8h', 'every_8_hours': 'every_8h', 'q8h': 'every_8h',
-        'every_6h': 'every_6h', 'every_6_hours': 'every_6h', 'q6h': 'every_6h',
-        'as_needed': 'as_needed', 'prn': 'as_needed', 'weekly': 'weekly',
-    }
-    if v in freq_map:
-        return freq_map[v]
-    if 'twice' in v or '2' in v:
-        return 'twice_daily'
-    if 'three' in v or '3' in v:
-        return 'three_times'
-    if 'four' in v or '4' in v:
-        return 'four_times'
-    if '8' in v:
-        return 'every_8h'
-    if '6' in v:
-        return 'every_6h'
-    if 'need' in v or 'prn' in v:
-        return 'as_needed'
-    if 'week' in v:
-        return 'weekly'
-    return 'once_daily'
-
-
-# -------------------------------------------------------------
-# Auth Views
-# -------------------------------------------------------------
-@csrf_exempt
-def login_view(request):
-    if request.method == 'OPTIONS':
-        return HttpResponse(status=200)
-    if request.method != 'POST':
-        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
-
-    data = get_request_data(request)
-    email = data.get('email', '').strip()
-    password = data.get('password', '')
-
-    if not email or not password:
-        return JsonResponse({'success': False, 'message': 'Email and password are required.'})
-
-    try:
-        user = User.objects.filter(email__iexact=email).first()
-        if not user or not verify_password(password, user.password_hash):
-            return JsonResponse({'success': False, 'message': 'Invalid email or password.'})
-
-        user.last_login = timezone.now()
-        user.save(update_fields=['last_login'])
-
-        return JsonResponse({
-            'success': True,
-            'user': {
-                'id': user.id,
-                'first_name': user.first_name,
-                'last_name': user.last_name,
-                'email': user.email,
-                'role': user.role
-            }
-        })
-    except Exception as e:
-        return JsonResponse({'success': False, 'message': f'Server error: {str(e)}'}, status=500)
-
-
-@csrf_exempt
-def register_view(request):
-    if request.method == 'OPTIONS':
-        return HttpResponse(status=200)
-    if request.method != 'POST':
-        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
-
-    data = get_request_data(request)
-    first_name = data.get('first_name', '').strip()
-    last_name = data.get('last_name', '').strip()
-    email = data.get('email', '').strip()
-    phone = data.get('phone', '').strip()
-    dob = data.get('dob', '').strip() or None
-    password = data.get('password', '')
-
-    if not first_name or not last_name or not email or not password:
-        return JsonResponse({'success': False, 'message': 'All required fields must be filled.'})
-    if len(password) < 8:
-        return JsonResponse({'success': False, 'message': 'Password must be at least 8 characters.'})
-
-    if User.objects.filter(email__iexact=email).exists():
-        return JsonResponse({'success': False, 'message': 'An account with this email already exists.'})
-
-    try:
-        pw_hash = hash_password(password)
-        user = User.objects.create(
-            first_name=first_name,
-            last_name=last_name,
-            email=email,
-            phone=phone,
-            dob=dob,
-            password_hash=pw_hash,
-            role='patient'
-        )
-        HealthProfile.objects.create(user=user)
-
-        return JsonResponse({
-            'success': True,
-            'user': {
-                'id': user.id,
-                'first_name': user.first_name,
-                'last_name': user.last_name,
-                'email': user.email,
-                'role': 'patient'
-            }
-        })
-    except Exception as e:
-        return JsonResponse({'success': False, 'message': f'Registration failed: {str(e)}'}, status=500)
-
-
-# -------------------------------------------------------------
-# Dashboard Stats View
-# -------------------------------------------------------------
 def dashboard_view(request):
     if request.method == 'OPTIONS':
         return HttpResponse(status=200)
@@ -180,19 +40,23 @@ def dashboard_view(request):
     user_id = request.GET.get('user_id')
     if not user_id:
         return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+    auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+    if auth_err:
+        return auth_err
 
     try:
         user_id = int(user_id)
-        sc = SymptomSession.objects.filter(user_id=user_id).count()
+        family_member_id = parse_family_member_id(request)
+        sc = apply_family_filter(SymptomSession.objects.filter(user_id=user_id), family_member_id).count()
 
         now = timezone.now()
         start_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        rc = TriageReport.objects.filter(user_id=user_id, created_at__gte=start_of_month).count()
+        rc = apply_family_filter(TriageReport.objects.filter(user_id=user_id, created_at__gte=start_of_month), family_member_id).count()
 
-        mc = MedicationSchedule.objects.filter(user_id=user_id, active=True).count()
-        ac = Appointment.objects.filter(user_id=user_id, appointment_date__gte=now).exclude(status='cancelled').count()
+        mc = apply_family_filter(MedicationSchedule.objects.filter(user_id=user_id, active=True), family_member_id).count()
+        ac = apply_family_filter(Appointment.objects.filter(user_id=user_id, appointment_date__gte=now).exclude(status='cancelled'), family_member_id).count()
 
-        recent = TriageReport.objects.filter(user_id=user_id).order_by('-created_at')[:5]
+        recent = apply_family_filter(TriageReport.objects.filter(user_id=user_id), family_member_id).order_by('-created_at')[:5]
         recent_reports = [
             {
                 'id': r.id,
@@ -203,21 +67,52 @@ def dashboard_view(request):
             for r in recent
         ]
 
+        # Latest Vitals summary for dashboard personalization
+        latest_vital = apply_family_filter(PatientVital.objects.filter(user_id=user_id), family_member_id).order_by('-recorded_at').first()
+        vital_summary = None
+        if latest_vital:
+            vital_summary = {
+                'bp': f"{latest_vital.systolic}/{latest_vital.diastolic}" if latest_vital.systolic and latest_vital.diastolic else None,
+                'glucose': latest_vital.blood_glucose,
+                'heart_rate': latest_vital.heart_rate,
+                'bmi': latest_vital.bmi,
+                'recorded_at': latest_vital.recorded_at.isoformat()
+            }
+
+        # Next upcoming appointment
+        next_appt = apply_family_filter(
+            Appointment.objects.filter(user_id=user_id, appointment_date__gte=now).exclude(status='cancelled'),
+            family_member_id
+        ).select_related('doctor').order_by('appointment_date').first()
+        next_appt_info = None
+        if next_appt:
+            next_appt_info = {
+                'id': next_appt.id,
+                'doctor_name': next_appt.doctor.doctor_name,
+                'specialization': next_appt.doctor.specialization,
+                'date': next_appt.appointment_date.isoformat(),
+                'status': next_appt.status
+            }
+
+        # Unread notifications count
+        unread_notifs = Notification.objects.filter(user_id=user_id, is_read=False).count()
+
         return JsonResponse({
             'success': True,
             'sessions': sc,
             'reports': rc,
             'medications': mc,
             'appointments': ac,
-            'recent_reports': recent_reports
+            'recent_reports': recent_reports,
+            'latest_vitals': vital_summary,
+            'next_appointment': next_appt_info,
+            'unread_notifications': unread_notifs
         })
     except Exception as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=500)
 
 
-# -------------------------------------------------------------
-# Appointments View
-# -------------------------------------------------------------
+
 @csrf_exempt
 def appointments_view(request):
     if request.method == 'OPTIONS':
@@ -227,16 +122,25 @@ def appointments_view(request):
         user_id = request.GET.get('user_id')
         if not user_id:
             return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
 
-        appts = Appointment.objects.filter(user_id=int(user_id)).select_related('doctor').order_by('-appointment_date')
+        family_member_id = parse_family_member_id(request)
+        appts = apply_family_filter(
+            Appointment.objects.filter(user_id=int(user_id)),
+            family_member_id
+        ).select_related('doctor').order_by('-appointment_date')
         data = []
         for a in appts:
             data.append({
                 'id': a.id,
                 'user_id': a.user_id,
+                'family_member_id': a.family_member_id,
                 'doctor_id': a.doctor_id,
                 'appointment_date': a.appointment_date.isoformat(),
                 'notes': a.notes or '',
+                'clinical_notes': a.clinical_notes or '',
                 'status': a.status,
                 'created_at': a.created_at.isoformat(),
                 'doctor_name': a.doctor.doctor_name,
@@ -244,12 +148,17 @@ def appointments_view(request):
                 'hospital': a.doctor.hospital or '',
                 'location': a.doctor.location or '',
                 'contact': a.doctor.contact or '',
+                'consultation_fee': str(a.doctor.consultation_fee)
             })
         return JsonResponse({'success': True, 'appointments': data})
 
     if request.method == 'POST':
         data = get_request_data(request)
         user_id = data.get('user_id')
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
+        family_member_id = parse_family_member_id(request, data)
         doctor_id = data.get('doctor_id')
         doctor_source = str(data.get('doctor_source', 'db')).lower()
         doctor_name = data.get('doctor_name', '').strip()
@@ -264,14 +173,17 @@ def appointments_view(request):
             return JsonResponse({'success': False, 'message': 'user_id and appointment_date are required'}, status=400)
 
         resolved_doctor = None
-        if doctor_id and doctor_source != 'csv':
-            resolved_doctor = Doctor.objects.filter(id=int(doctor_id)).first()
+        # Only look up by integer PK when source is DB and doctor_id is strictly numeric
+        if doctor_id is not None and doctor_source in ('db', 'django') and str(doctor_id).strip().isdigit():
+            resolved_doctor = Doctor.objects.filter(id=int(str(doctor_id).strip())).first()
 
         if not resolved_doctor and doctor_name:
             resolved_doctor = Doctor.objects.filter(
                 doctor_name__iexact=doctor_name,
                 specialization__iexact=specialization
             ).first()
+            if not resolved_doctor:
+                resolved_doctor = Doctor.objects.filter(doctor_name__iexact=doctor_name).first()
 
             if not resolved_doctor:
                 resolved_doctor = Doctor.objects.create(
@@ -279,7 +191,9 @@ def appointments_view(request):
                     specialization=specialization,
                     hospital=hospital,
                     location=location,
-                    availability='Schedule by request',
+                    availability=data.get('availability', '').strip() or 'Schedule by request',
+                    education=data.get('education', '').strip() or None,
+                    experience=data.get('experience', '').strip() or None,
                     contact=contact,
                     bio='Imported from the recommendation directory during appointment booking.',
                     is_active=True
@@ -290,34 +204,78 @@ def appointments_view(request):
 
         appt = Appointment.objects.create(
             user_id=int(user_id),
+            family_member_id=family_member_id,
             doctor=resolved_doctor,
             appointment_date=appt_date,
             notes=notes,
             status='pending'
         )
 
+        # Auto-create consultation billing invoice
+        inv = Invoice.objects.create(
+            invoice_id=f"INV-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:5].upper()}",
+            patient_id=int(user_id),
+            doctor=resolved_doctor,
+            service_type=f"{resolved_doctor.specialization} Consultation ({resolved_doctor.doctor_name})",
+            amount=resolved_doctor.consultation_fee,
+            currency='BDT',
+            status='pending'
+        )
+
+        # Notify patient and doctor
+        Notification.objects.create(
+            user_id=int(user_id),
+            title='Appointment Requested',
+            message=f'Your appointment request with {resolved_doctor.doctor_name} for {appt_date} is pending confirmation.',
+            type='appointment',
+            link='/appointments'
+        )
+        if resolved_doctor.user:
+            Notification.objects.create(
+                user=resolved_doctor.user,
+                title='New Patient Consultation Request',
+                message=f'New booking received from Patient #{user_id} for {appt_date}.',
+                type='appointment',
+                link='/doctor/appointments'
+            )
+
         return JsonResponse({
             'success': True,
             'appointment_id': appt.id,
-            'doctor_id': resolved_doctor.id
+            'doctor_id': resolved_doctor.id,
+            'invoice_id': inv.invoice_id
         })
 
     if request.method == 'PUT':
         data = get_request_data(request)
         appt_id = data.get('id')
         status = data.get('status', '').strip()
+        clinical_notes = data.get('clinical_notes')
         if not appt_id or not status:
             return JsonResponse({'success': False, 'message': 'id and status required'}, status=400)
 
-        Appointment.objects.filter(id=int(appt_id)).update(status=status)
+        appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').first()
+        if not appt:
+            return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+        appt.status = status
+        if clinical_notes is not None:
+            appt.clinical_notes = clinical_notes
+        appt.save()
+
+        Notification.objects.create(
+            user=appt.user,
+            title=f'Appointment {status.title()}',
+            message=f'Your appointment #{appt.id} with {appt.doctor.doctor_name} is now {status}.',
+            type='appointment',
+            link='/appointments'
+        )
         return JsonResponse({'success': True})
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
 
-# -------------------------------------------------------------
-# Triage Reports View
-# -------------------------------------------------------------
+
 @csrf_exempt
 def reports_view(request):
     if request.method == 'OPTIONS':
@@ -327,7 +285,11 @@ def reports_view(request):
         user_id = request.GET.get('user_id')
         if not user_id:
             return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
 
+        family_member_id = parse_family_member_id(request)
         report_id = request.GET.get('id')
         if report_id:
             r = TriageReport.objects.filter(user_id=int(user_id), id=int(report_id)).first()
@@ -338,6 +300,7 @@ def reports_view(request):
                 'report': {
                     'id': r.id,
                     'user_id': r.user_id,
+                    'family_member_id': r.family_member_id,
                     'session_id': r.session_id,
                     'possible_condition': r.possible_condition,
                     'urgency': r.urgency,
@@ -348,15 +311,21 @@ def reports_view(request):
                     'image_analysis': r.image_analysis,
                     'image_path': r.image_path,
                     'symptoms_listed': r.symptoms_listed or [],
+                    'differential_diagnoses': r.differential_diagnoses or [],
+                    'urgency_assessment': r.urgency_assessment or {},
                     'created_at': r.created_at.isoformat()
                 }
             })
 
-        reports = TriageReport.objects.filter(user_id=int(user_id)).order_by('-created_at')
+        reports = apply_family_filter(
+            TriageReport.objects.filter(user_id=int(user_id)),
+            family_member_id
+        ).order_by('-created_at')
         data = [
             {
                 'id': r.id,
                 'user_id': r.user_id,
+                'family_member_id': r.family_member_id,
                 'session_id': r.session_id,
                 'possible_condition': r.possible_condition,
                 'urgency': r.urgency,
@@ -367,6 +336,8 @@ def reports_view(request):
                 'image_analysis': r.image_analysis,
                 'image_path': r.image_path,
                 'symptoms_listed': r.symptoms_listed or [],
+                'differential_diagnoses': r.differential_diagnoses or [],
+                'urgency_assessment': r.urgency_assessment or {},
                 'created_at': r.created_at.isoformat()
             }
             for r in reports
@@ -376,6 +347,10 @@ def reports_view(request):
     if request.method == 'POST':
         data = get_request_data(request)
         user_id = data.get('user_id')
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
+        family_member_id = parse_family_member_id(request, data)
         condition = data.get('possible_condition', '').strip()
         if not user_id or not condition:
             return JsonResponse({'success': False, 'message': 'Missing required fields: user_id and possible_condition'}, status=400)
@@ -394,19 +369,59 @@ def reports_view(request):
             except Exception:
                 pass
 
+        diff_dx = data.get('differential_diagnoses') or []
+        if isinstance(diff_dx, str):
+            try:
+                diff_dx = json.loads(diff_dx)
+            except Exception:
+                diff_dx = []
+
+        urgency_assess = data.get('urgency_assessment') or {}
+        if isinstance(urgency_assess, str):
+            try:
+                urgency_assess = json.loads(urgency_assess)
+            except Exception:
+                urgency_assess = {}
+
+        session_id = data.get('session_id') or f"SESS-{uuid.uuid4().hex[:8].upper()}"
+        SymptomSession.objects.get_or_create(
+            user_id=int(user_id),
+            session_id=session_id,
+            defaults={
+                'family_member_id': family_member_id,
+                'primary_symptom': ', '.join(symptoms) if isinstance(symptoms, list) and symptoms else condition,
+                'status': 'completed',
+            }
+        )
+
+        urgency = data.get('urgency', 'medium')
         report = TriageReport.objects.create(
             user_id=int(user_id),
-            session_id=data.get('session_id') or None,
+            family_member_id=family_member_id,
+            session_id=session_id,
             possible_condition=condition,
-            urgency=data.get('urgency', 'medium'),
+            urgency=urgency,
             recommended_specialist=data.get('recommended_specialist', ''),
             reasoning=data.get('reasoning', ''),
             guidance=data.get('guidance', ''),
             explanation=data.get('explanation', ''),
             symptoms_listed=symptoms or [],
+            differential_diagnoses=diff_dx if isinstance(diff_dx, list) else [],
+            urgency_assessment=urgency_assess if isinstance(urgency_assess, dict) else {},
             image_analysis=img_analysis,
             image_path=data.get('image_path') or None
         )
+
+        # Trigger notification if urgent
+        if urgency in ['high', 'urgent']:
+            Notification.objects.create(
+                user_id=int(user_id),
+                title='High Urgency Triage Assessment',
+                message=f'Your recent symptom assessment flagged high urgency for {condition}. We strongly recommend scheduling with a specialist promptly.',
+                type='triage_alert',
+                link=f'/doctors?specialization={data.get("recommended_specialist", "")}'
+            )
+
         return JsonResponse({'success': True, 'report_id': report.id})
 
     if request.method == 'PUT':
@@ -428,9 +443,7 @@ def reports_view(request):
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
 
-# -------------------------------------------------------------
-# Medications View
-# -------------------------------------------------------------
+
 @csrf_exempt
 def medications_view(request):
     if request.method == 'OPTIONS':
@@ -440,16 +453,21 @@ def medications_view(request):
         user_id = request.GET.get('user_id')
         if not user_id:
             return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
 
-        meds = MedicationSchedule.objects.filter(
-            user_id=int(user_id),
-            active=True
+        family_member_id = parse_family_member_id(request)
+        meds = apply_family_filter(
+            MedicationSchedule.objects.filter(user_id=int(user_id), active=True),
+            family_member_id
         ).select_related('document').order_by('-created_at')
 
         data = [
             {
                 'id': m.id,
                 'user_id': m.user_id,
+                'family_member_id': m.family_member_id,
                 'document_id': m.document_id,
                 'document_name': m.document.original_name if m.document else None,
                 'medicine_name': m.medicine_name,
@@ -467,6 +485,7 @@ def medications_view(request):
 
     if request.method == 'POST':
         data = get_request_data(request)
+        family_member_id = parse_family_member_id(request, data)
         if 'medications' in data and isinstance(data['medications'], list):
             parent_uid = data.get('user_id')
             parent_doc = data.get('document_id')
@@ -480,6 +499,7 @@ def medications_view(request):
                     continue
                 m = MedicationSchedule.objects.create(
                     user_id=int(uid),
+                    family_member_id=parse_family_member_id(request, item) or family_member_id,
                     document_id=item.get('document_id') or parent_doc or None,
                     medicine_name=name.strip(),
                     dosage=item.get('dosage', '').strip(),
@@ -499,6 +519,7 @@ def medications_view(request):
 
         m = MedicationSchedule.objects.create(
             user_id=int(uid),
+            family_member_id=family_member_id,
             document_id=data.get('document_id') or None,
             medicine_name=name.strip(),
             dosage=data.get('dosage', '').strip(),
@@ -544,9 +565,7 @@ def medications_view(request):
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
 
-# -------------------------------------------------------------
-# Medical Documents & Upload View
-# -------------------------------------------------------------
+
 @csrf_exempt
 def upload_view(request):
     if request.method == 'OPTIONS':
@@ -556,6 +575,9 @@ def upload_view(request):
         user_id = request.GET.get('user_id')
         if not user_id:
             return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
 
         doc_id = request.GET.get('id')
         if doc_id:
@@ -596,6 +618,9 @@ def upload_view(request):
 
     if request.method == 'POST':
         user_id = request.POST.get('user_id')
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
         if not user_id:
             return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
 
@@ -603,28 +628,24 @@ def upload_view(request):
             return JsonResponse({'success': False, 'message': 'No file uploaded or upload error'}, status=400)
 
         file = request.FILES['document']
-        allowed = ['application/pdf', 'application/x-pdf', 'image/jpeg', 'image/jpg', 'image/png']
+        allowed = ['application/pdf', 'application/x-pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp']
         if file.content_type not in allowed:
-            return JsonResponse({'success': False, 'message': 'Invalid file type. Only PDF, JPG, PNG allowed.'}, status=400)
+            return JsonResponse({'success': False, 'message': 'Invalid file type. Only PDF, JPG, PNG, WEBP allowed.'}, status=400)
         if file.size > 15 * 1024 * 1024:
             return JsonResponse({'success': False, 'message': 'File too large. Maximum 15MB.'}, status=400)
 
-        upload_dir = os.path.join(settings.MEDIA_ROOT, 'uploads')
-        os.makedirs(upload_dir, exist_ok=True)
-
         ext = os.path.splitext(file.name)[1]
         filename = f"doc_{user_id}_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
-        dest_path = os.path.join(upload_dir, filename)
+        object_key = f"documents/user_{user_id}/{filename}"
+        file_bytes = file.read()
 
-        with open(dest_path, 'wb+') as destination:
-            for chunk in file.chunks():
-                destination.write(chunk)
+        stored = storage.upload_bytes(object_key, file_bytes, content_type=file.content_type)
 
         doc = MedicalDocument.objects.create(
             user_id=int(user_id),
             original_name=file.name,
             stored_name=filename,
-            file_path=f"uploads/{filename}",
+            file_path=stored['object_key'],
             file_size=file.size,
             mime_type=file.content_type
         )
@@ -632,7 +653,9 @@ def upload_view(request):
         return JsonResponse({
             'success': True,
             'id': doc.id,
-            'path': f"uploads/{filename}",
+            'path': stored['object_key'],
+            'url': f"/uploads/{stored['object_key']}",
+            'storage_backend': stored['backend'],
             'name': file.name
         })
 
@@ -661,22 +684,89 @@ def upload_view(request):
         if not doc:
             return JsonResponse({'success': False, 'message': 'Document not found'}, status=404)
 
-        full_path = os.path.join(settings.MEDIA_ROOT, doc.file_path)
-        if os.path.exists(full_path):
-            try:
-                os.remove(full_path)
-            except Exception:
-                pass
-
+        storage.delete_object(doc.file_path)
         doc.delete()
         return JsonResponse({'success': True})
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
 
-# -------------------------------------------------------------
-# Doctors Directory View
-# -------------------------------------------------------------
+
+@csrf_exempt
+def serve_storage_view(request, object_key):
+    """Stream uploaded OCR documents and symptom images from MinIO (or local fallback)."""
+
+    auth_err = require_auth_if_enabled(request)
+    if auth_err:
+        return auth_err
+    result = storage.download_bytes(object_key)
+    if result is None:
+        return JsonResponse({'success': False, 'message': 'File not found'}, status=404)
+    content, content_type = result
+    response = HttpResponse(content, content_type=content_type)
+    response['Content-Disposition'] = f'inline; filename="{os.path.basename(object_key)}"'
+    return response
+
+
+
+@csrf_exempt
+def sessions_view(request):
+    """Create or list triage SymptomSession records."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+
+    if request.method == 'GET':
+        user_id = request.GET.get('user_id')
+        if not user_id:
+            return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
+        family_member_id = parse_family_member_id(request)
+        sessions = apply_family_filter(
+            SymptomSession.objects.filter(user_id=int(user_id)),
+            family_member_id
+        ).order_by('-created_at')[:30]
+        return JsonResponse({
+            'success': True,
+            'sessions': [
+                {
+                    'id': s.id,
+                    'session_id': s.session_id,
+                    'primary_symptom': s.primary_symptom or '',
+                    'status': s.status,
+                    'family_member_id': s.family_member_id,
+                    'created_at': s.created_at.isoformat(),
+                }
+                for s in sessions
+            ]
+        })
+
+    if request.method == 'POST':
+        data = get_request_data(request)
+        user_id = data.get('user_id')
+        auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+        if auth_err:
+            return auth_err
+        session_id = (data.get('session_id') or '').strip()
+        if not user_id or not session_id:
+            return JsonResponse({'success': False, 'message': 'user_id and session_id required'}, status=400)
+        family_member_id = parse_family_member_id(request, data)
+        session, _ = SymptomSession.objects.update_or_create(
+            user_id=int(user_id),
+            session_id=session_id,
+            defaults={
+                'family_member_id': family_member_id,
+                'primary_symptom': data.get('primary_symptom', ''),
+                'status': data.get('status', 'active'),
+            }
+        )
+        return JsonResponse({'success': True, 'id': session.id, 'session_id': session.session_id})
+
+    return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+
+
 def doctors_view(request):
     if request.method == 'OPTIONS':
         return HttpResponse(status=200)
@@ -705,11 +795,10 @@ def doctors_view(request):
             'experience': d.experience or '',
             'contact': d.contact or '',
             'bio': d.bio or '',
+            'consultation_fee': str(d.consultation_fee),
+            'license_number': d.license_number or ''
         }
         for d in qs
     ]
     return JsonResponse({'success': True, 'doctors': doctors})
 
-
-def health_view(request):
-    return JsonResponse({'status': 'ok', 'service': 'MediSA Django Backend', 'version': '1.0.0'})

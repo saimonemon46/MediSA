@@ -1,0 +1,240 @@
+import os
+import json
+import time
+import uuid
+import hmac
+import hashlib
+import base64
+import bcrypt
+from datetime import datetime
+from django.conf import settings
+from django.utils import timezone
+from django.db.models import Count, Sum, Q
+from django.http import JsonResponse, HttpResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
+from ..models import (
+    User, HealthProfile, Doctor, SymptomSession,
+    TriageReport, Appointment, MedicalDocument, MedicationSchedule,
+    Notification, PatientVital, Prescription, HospitalDepartment,
+    Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
+)
+from .. import storage
+from .helpers import (
+    issue_auth_token,
+    verify_auth_token,
+    require_auth_if_enabled,
+    parse_family_member_id,
+    apply_family_filter,
+    get_request_data,
+    verify_password,
+    hash_password,
+    normalize_frequency,
+)
+
+
+@csrf_exempt
+def login_view(request):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    data = get_request_data(request)
+    email = data.get('email', '').strip()
+    password = data.get('password', '')
+
+    if not email or not password:
+        return JsonResponse({'success': False, 'message': 'Email and password are required.'})
+
+    try:
+        user = User.objects.filter(email__iexact=email).first()
+        if not user or not verify_password(password, user.password_hash):
+            return JsonResponse({'success': False, 'message': 'Invalid email or password.'})
+
+        user.last_login = timezone.now()
+        user.save(update_fields=['last_login'])
+
+        resp = {
+            'success': True,
+            'token': issue_auth_token(user),
+            'user': {
+                'id': user.id,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'email': user.email,
+                'role': user.role
+            }
+        }
+
+        # If user is a doctor, attach linked doctor profile info
+        doctor = Doctor.objects.filter(user=user).first()
+        if not doctor and user.role == 'doctor':
+            doctor = Doctor.objects.filter(doctor_name__icontains=user.last_name).first()
+        if doctor:
+            resp['doctor'] = {
+                'id': doctor.id,
+                'doctor_name': doctor.doctor_name,
+                'specialization': doctor.specialization,
+                'hospital': doctor.hospital or '',
+                'license_number': doctor.license_number or '',
+                'consultation_fee': str(doctor.consultation_fee)
+            }
+
+        return JsonResponse(resp)
+    except Exception as e:
+        return JsonResponse({'success': False, 'message': f'Server error: {str(e)}'}, status=500)
+
+
+
+@csrf_exempt
+def register_view(request):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    data = get_request_data(request)
+    first_name = data.get('first_name', '').strip()
+    last_name = data.get('last_name', '').strip()
+    email = data.get('email', '').strip()
+    phone = data.get('phone', '').strip()
+    dob = data.get('dob', '').strip() or None
+    password = data.get('password', '')
+    role = data.get('role', 'patient').strip().lower()
+    if role not in ['patient', 'doctor', 'admin']:
+        role = 'patient'
+
+    if not first_name or not last_name or not email or not password:
+        return JsonResponse({'success': False, 'message': 'All required fields must be filled.'})
+    if len(password) < 8:
+        return JsonResponse({'success': False, 'message': 'Password must be at least 8 characters.'})
+
+    if User.objects.filter(email__iexact=email).exists():
+        return JsonResponse({'success': False, 'message': 'An account with this email already exists.'})
+
+    try:
+        pw_hash = hash_password(password)
+        user = User.objects.create(
+            first_name=first_name,
+            last_name=last_name,
+            email=email,
+            phone=phone,
+            dob=dob,
+            password_hash=pw_hash,
+            role=role
+        )
+        HealthProfile.objects.create(user=user)
+
+        doctor_info = None
+        if role == 'doctor':
+            specialization = data.get('specialization', 'General Medicine')
+            hospital = data.get('hospital', 'Dhaka Medical College Hospital')
+            license_number = data.get('license_number', f'BMDC-{uuid.uuid4().hex[:6].upper()}')
+            doctor = Doctor.objects.create(
+                user=user,
+                doctor_name=f"Dr. {first_name} {last_name}",
+                specialization=specialization,
+                hospital=hospital,
+                license_number=license_number,
+                contact=phone or '+8801700000000',
+                bio=f"Specialist in {specialization} at {hospital}.",
+                is_active=True
+            )
+            doctor_info = {
+                'id': doctor.id,
+                'doctor_name': doctor.doctor_name,
+                'specialization': doctor.specialization,
+                'hospital': doctor.hospital,
+                'license_number': doctor.license_number
+            }
+
+        # Welcome notification
+        Notification.objects.create(
+            user=user,
+            title='Welcome to MediSA Health Platform',
+            message=f'Welcome {first_name}! Your account is active. Explore AI symptom triage, digital prescriptions, and vital tracking.',
+            type='system',
+            link='/dashboard' if role == 'patient' else ('/doctor/dashboard' if role == 'doctor' else '/admin/dashboard')
+        )
+
+        resp = {
+            'success': True,
+            'token': issue_auth_token(user),
+            'user': {
+                'id': user.id,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'email': user.email,
+                'role': user.role
+            }
+        }
+        if doctor_info:
+            resp['doctor'] = doctor_info
+
+        return JsonResponse(resp)
+    except Exception as e:
+        return JsonResponse({'success': False, 'message': f'Registration failed: {str(e)}'}, status=500)
+
+
+
+@csrf_exempt
+def profile_view(request):
+    """Read and update User profile and HealthProfile medical baseline."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+
+    data = get_request_data(request) if request.method in ('POST', 'PUT') else {}
+    user_id = request.GET.get('user_id') or data.get('user_id')
+    if not user_id:
+        return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+    auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+    if auth_err:
+        return auth_err
+
+    user = User.objects.filter(id=int(user_id)).first()
+    if not user:
+        return JsonResponse({'success': False, 'message': 'User not found'}, status=404)
+
+    hp, _ = HealthProfile.objects.get_or_create(user=user)
+
+    if request.method == 'GET':
+        return JsonResponse({
+            'success': True,
+            'profile': {
+                'user_id': user.id,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'email': user.email,
+                'phone': user.phone or '',
+                'dob': user.dob.isoformat() if user.dob else '',
+                'role': user.role,
+                'blood_group': hp.blood_group or '',
+                'allergies': hp.allergies or '',
+                'chronic_conditions': hp.chronic_conditions or '',
+                'emergency_contact': hp.emergency_contact or '',
+            }
+        })
+
+    if request.method in ('POST', 'PUT'):
+        for field in ('first_name', 'last_name', 'phone'):
+            if field in data and data[field] is not None:
+                setattr(user, field, str(data[field]).strip())
+        if 'dob' in data:
+            user.dob = str(data['dob']).strip() or None
+        user.save()
+
+        for field in ('blood_group', 'allergies', 'chronic_conditions', 'emergency_contact'):
+            if field in data and data[field] is not None:
+                setattr(hp, field, str(data[field]).strip() or None)
+        hp.save()
+
+        return JsonResponse({'success': True, 'message': 'Health profile updated'})
+
+    return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+
+
+def health_view(request):
+    return JsonResponse({'status': 'ok', 'service': 'MediSA Django Backend', 'version': '2.0.0-saas'})
+
