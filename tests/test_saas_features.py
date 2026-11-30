@@ -10,7 +10,7 @@ import json
 import unittest
 
 # Configure Django environment
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend_django'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'backend_django'))
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'medisa_backend.settings')
 
 import django
@@ -32,7 +32,7 @@ from medisa_api.views import (
 )
 
 # Test FastAPI Clinical Co-Pilot
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fastapi_ai'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'fastapi_ai'))
 from routes.triage import clinical_copilot
 from models.schemas import ClinicalCopilotRequest
 import asyncio

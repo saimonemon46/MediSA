@@ -18,7 +18,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'backend_django'))
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'medisa_backend.settings')

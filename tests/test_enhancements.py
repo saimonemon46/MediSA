@@ -6,7 +6,7 @@ Tests patient state tracking, memory management, and differential diagnosis rank
 # -*- coding: utf-8 -*-
 import sys
 import os
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 

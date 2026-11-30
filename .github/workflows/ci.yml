@@ -27,10 +27,10 @@ jobs:
 
       - name: Run MediSA Enhancement & Workflow Tests
         run: |
-          python test_enhancements.py
-          python test_industry_features.py
-          python test_saas_features.py
-          python test_workflow_fixes.py
+          python tests/test_enhancements.py
+          python tests/test_industry_features.py
+          python tests/test_saas_features.py
+          python tests/test_workflow_fixes.py
 
   test-django:
     name: Django Backend Validation

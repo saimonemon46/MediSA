@@ -13,7 +13,9 @@ The tech stack consists of:
 - `fastapi_ai/main.py`: FastAPI microservice entry point (Port 8000)
 - `frontend_next/`: Next.js frontend application (Port 3000)
 - `rag_pipeline/`: Traditional & federated RAG implementations, vector indices, and hospital corpora
-- `test_enhancements.py`, `test_saas_features.py`, `test_industry_features.py`, `test_workflow_fixes.py`: Test suites for triage, SaaS/ERP, and storage workflows
+- `tests/`: Integration, workflow, and enhancement test suites (`test_enhancements.py`, `test_saas_features.py`, `test_industry_features.py`, `test_workflow_fixes.py`, `test_stack_verification.py`)
+- `docker/`: Dockerfiles (`Dockerfile.ai`, `Dockerfile.django`, `Dockerfile.next`) and entrypoints
+- `docs/`: Architecture and thesis documentation (`ARCHITECTURE.md`, `MediSA-SRS.docx`)
 - `docker-compose.yml`: Multi-container orchestration (Next.js, Django, FastAPI, MariaDB, MinIO)
 
 ## Standard Commands
@@ -21,4 +23,4 @@ The tech stack consists of:
 - Run Django Backend: `python manage.py runserver 0.0.0.0:8082` (inside `backend_django`)
 - Run Django Tests: `python manage.py test medisa_api` (inside `backend_django`)
 - Run Next.js Frontend: `npm run dev` (inside `frontend_next`)
-- Run Unit Tests: `python test_enhancements.py && python test_saas_features.py && python test_industry_features.py && python test_workflow_fixes.py`
+- Run Unit Tests: `python tests/test_enhancements.py && python tests/test_saas_features.py && python tests/test_industry_features.py && python tests/test_workflow_fixes.py`

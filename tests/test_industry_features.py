@@ -13,7 +13,7 @@ import sys
 import json
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend_django'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'backend_django'))
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'medisa_backend.settings')
 
 import django
