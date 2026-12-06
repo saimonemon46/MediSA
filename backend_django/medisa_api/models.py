@@ -44,15 +44,31 @@ class HealthProfile(models.Model):
 
 
 class Doctor(models.Model):
+    VERIFICATION_TIER_CHOICES = (
+        ('verified_partner', 'Verified Partner'),
+        ('claimed', 'Claimed'),
+        ('directory_unclaimed', 'Directory (Unclaimed)'),
+    )
     user = models.OneToOneField(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='doctor_profile')
+    external_key = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+    verification_tier = models.CharField(
+        max_length=30,
+        choices=VERIFICATION_TIER_CHOICES,
+        default='directory_unclaimed',
+        db_index=True,
+    )
     doctor_name = models.CharField(max_length=150)
     specialization = models.CharField(max_length=100)
     department = models.CharField(max_length=100, blank=True, null=True)
     hospital = models.CharField(max_length=150, blank=True, null=True)
     location = models.CharField(max_length=100, blank=True, null=True)
+    city = models.CharField(max_length=100, blank=True, null=True, db_index=True)
+    area = models.CharField(max_length=150, blank=True, null=True)
+    focus_areas = models.TextField(blank=True, null=True)
     availability = models.CharField(max_length=100, blank=True, null=True)
     education = models.CharField(max_length=255, blank=True, null=True)
     experience = models.CharField(max_length=50, blank=True, null=True)
+    experience_years = models.FloatField(default=0.0)
     contact = models.CharField(max_length=100, blank=True, null=True)
     bio = models.TextField(blank=True, null=True)
     license_number = models.CharField(max_length=100, blank=True, null=True)
@@ -63,9 +79,45 @@ class Doctor(models.Model):
     class Meta:
         db_table = 'doctors'
         ordering = ['doctor_name']
+        indexes = [
+            models.Index(
+                fields=['is_active', 'verification_tier', 'specialization', 'city'],
+                name='idx_doc_tier_spec_city',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.doctor_name} ({self.specialization})"
+
+
+class DoctorAvailability(models.Model):
+    DAY_CHOICES = (
+        (0, 'Monday'),
+        (1, 'Tuesday'),
+        (2, 'Wednesday'),
+        (3, 'Thursday'),
+        (4, 'Friday'),
+        (5, 'Saturday'),
+        (6, 'Sunday'),
+    )
+    doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name='schedules')
+    day_of_week = models.IntegerField(choices=DAY_CHOICES)
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    slot_duration_mins = models.IntegerField(default=30)
+    chamber_name = models.CharField(max_length=150, blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'doctor_availabilities'
+        ordering = ['day_of_week', 'start_time']
+        unique_together = ('doctor', 'day_of_week', 'start_time')
+
+    def __str__(self):
+        return (
+            f"{self.doctor.doctor_name} - {self.get_day_of_week_display()} "
+            f"{self.start_time.strftime('%H:%M')}-{self.end_time.strftime('%H:%M')}"
+        )
 
 
 class SymptomSession(models.Model):
@@ -113,17 +165,43 @@ class Appointment(models.Model):
     STATUS_CHOICES = (
         ('pending', 'Pending'),
         ('confirmed', 'Confirmed'),
+        ('rescheduled', 'Rescheduled'),
         ('completed', 'Completed'),
         ('cancelled', 'Cancelled'),
+        ('no_show', 'No Show'),
+    )
+    PAYMENT_STATUS_CHOICES = (
+        ('unpaid', 'Unpaid'),
+        ('paid', 'Paid'),
+        ('refund_pending', 'Refund Pending'),
+        ('refunded', 'Refunded'),
+        ('partial_refund', 'Partially Refunded'),
+    )
+    CONSULTATION_TYPE_CHOICES = (
+        ('in_person', 'In-Person Chamber'),
+        ('telemedicine', 'Telemedicine'),
     )
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='appointments')
     family_member = models.ForeignKey('FamilyMember', on_delete=models.SET_NULL, null=True, blank=True, related_name='appointments')
     doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name='appointments')
     appointment_date = models.DateTimeField()
+    consultation_type = models.CharField(max_length=20, choices=CONSULTATION_TYPE_CHOICES, default='in_person')
+    duration_mins = models.IntegerField(default=30)
+    fee_amount = models.DecimalField(max_digits=10, decimal_places=2, default=500.00)
+    payment_status = models.CharField(max_length=20, choices=PAYMENT_STATUS_CHOICES, default='unpaid')
+    reschedule_count = models.IntegerField(default=0)
+    rescheduled_from = models.DateTimeField(blank=True, null=True)
+    cancellation_reason = models.TextField(blank=True, null=True)
+    cancelled_by = models.CharField(max_length=20, blank=True, null=True)
+    cancelled_at = models.DateTimeField(blank=True, null=True)
+    refund_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    refund_status = models.CharField(max_length=20, default='none')
+    refunded_at = models.DateTimeField(blank=True, null=True)
     notes = models.TextField(blank=True, null=True)
     clinical_notes = models.TextField(blank=True, null=True)  # SOAP notes entered by doctor
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = 'appointments'
@@ -264,15 +342,24 @@ class Invoice(models.Model):
     STATUS_CHOICES = (
         ('paid', 'Paid'),
         ('pending', 'Pending'),
-        ('cancelled', 'Cancelled')
+        ('cancelled', 'Cancelled'),
+        ('refunded', 'Refunded'),
+        ('partially_refunded', 'Partially Refunded'),
     )
     invoice_id = models.CharField(max_length=64, unique=True)
     patient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='invoices')
     doctor = models.ForeignKey(Doctor, on_delete=models.SET_NULL, null=True, blank=True)
+    appointment = models.ForeignKey(Appointment, on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     service_type = models.CharField(max_length=100, default='Consultation & AI Triage')
     amount = models.DecimalField(max_digits=10, decimal_places=2, default=500.00)
     currency = models.CharField(max_length=10, default='BDT')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='paid')
+    payment_method = models.CharField(max_length=40, blank=True, null=True)
+    transaction_ref = models.CharField(max_length=100, blank=True, null=True)
+    paid_at = models.DateTimeField(blank=True, null=True)
+    refund_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    refund_reason = models.TextField(blank=True, null=True)
+    refunded_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -386,3 +473,20 @@ class QueueToken(models.Model):
 
     def __str__(self):
         return f"Token {self.token_number} - {self.doctor.doctor_name} ({self.status})"
+
+
+class AppointmentEvent(models.Model):
+    appointment = models.ForeignKey(Appointment, on_delete=models.CASCADE, related_name='events')
+    event_type = models.CharField(max_length=40)
+    actor_role = models.CharField(max_length=20, default='system')
+    actor_name = models.CharField(max_length=150, blank=True, null=True)
+    details = models.TextField(blank=True, null=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'appointment_events'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Appointment #{self.appointment_id} [{self.event_type}] by {self.actor_role}"
