@@ -41,6 +41,7 @@ jobs:
           python tests/test_industry_features.py
           python tests/test_saas_features.py
           python tests/test_workflow_fixes.py
+          python tests/test_appointment_lifecycle.py
 
   test-django:
     name: Django Backend Validation
