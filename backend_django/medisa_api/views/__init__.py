@@ -22,6 +22,11 @@ from .auth import (
 from .patient import (
     dashboard_view,
     appointments_view,
+    appointment_pay_view,
+    appointment_reschedule_view,
+    appointment_cancel_view,
+    appointment_history_view,
+    doctor_slots_view,
     reports_view,
     medications_view,
     upload_view,
@@ -33,6 +38,8 @@ from .patient import (
 from .doctor import (
     doctor_dashboard_view,
     doctor_appointments_view,
+    doctor_schedule_view,
+    doctor_patient_history_view,
     doctor_prescriptions_view,
     doctor_patients_view,
 )

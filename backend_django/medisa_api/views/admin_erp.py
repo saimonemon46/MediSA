@@ -6,20 +6,21 @@ import hmac
 import hashlib
 import base64
 import bcrypt
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from django.conf import settings
 from django.utils import timezone
-from django.db.models import Count, Sum, Q
+from django.db.models import Case, Count, IntegerField, Sum, Q, Value, When
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from ..models import (
-    User, HealthProfile, Doctor, SymptomSession,
+    User, HealthProfile, Doctor, DoctorAvailability, SymptomSession,
     TriageReport, Appointment, MedicalDocument, MedicationSchedule,
     Notification, PatientVital, Prescription, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
+from ..appointment_service import format_doctor_availability_summary
 from .helpers import (
     issue_auth_token,
     verify_auth_token,
@@ -100,7 +101,43 @@ def admin_doctors_view(request):
         return auth_err
 
     if request.method == 'GET':
-        doctors = Doctor.objects.all().order_by('-created_at')
+        q = request.GET.get('search', '').strip()
+        tier = request.GET.get('tier', 'all').strip().lower()
+        try:
+            page = max(1, int(request.GET.get('page', 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(100, max(1, int(request.GET.get('page_size', 25))))
+        except (TypeError, ValueError):
+            page_size = 25
+
+        verified_count = Doctor.objects.filter(verification_tier='verified_partner').count()
+        directory_count = Doctor.objects.filter(verification_tier='directory_unclaimed').count()
+
+        qs = Doctor.objects.all().annotate(
+            tier_rank=Case(
+                When(verification_tier='verified_partner', then=Value(0)),
+                When(verification_tier='claimed', then=Value(1)),
+                default=Value(2),
+                output_field=IntegerField(),
+            )
+        )
+        if tier in ('verified_partner', 'claimed', 'directory_unclaimed'):
+            qs = qs.filter(verification_tier=tier)
+        if q:
+            qs = qs.filter(
+                Q(doctor_name__icontains=q)
+                | Q(specialization__icontains=q)
+                | Q(hospital__icontains=q)
+                | Q(city__icontains=q)
+            )
+
+        total = qs.count()
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        offset = (page - 1) * page_size
+        doctors = qs.order_by('tier_rank', '-created_at')[offset:offset + page_size]
+
         data = [
             {
                 'id': d.id,
@@ -109,41 +146,78 @@ def admin_doctors_view(request):
                 'specialization': d.specialization,
                 'department': d.department or d.specialization,
                 'hospital': d.hospital or 'Dhaka Medical College Hospital',
+                'city': d.city or d.location or '',
+                'verification_tier': d.verification_tier,
                 'license_number': d.license_number or 'BMDC-DOC-UNVERIFIED',
                 'consultation_fee': str(d.consultation_fee),
                 'contact': d.contact or '',
                 'experience': d.experience or '10+ years',
+                'availability': d.availability or '',
                 'is_active': d.is_active,
                 'created_at': d.created_at.isoformat()
             }
             for d in doctors
         ]
-        return JsonResponse({'success': True, 'doctors': data})
+        return JsonResponse({
+            'success': True,
+            'doctors': data,
+            'total': total,
+            'page': page,
+            'page_size': page_size,
+            'total_pages': total_pages,
+            'verified_count': verified_count,
+            'directory_count': directory_count,
+        })
 
     if request.method == 'POST':
         data = get_request_data(request)
         doc_id = data.get('id')
+        action = str(data.get('action') or '').strip().lower()
         if doc_id:
-            # Update existing doctor
+            # Update or verify existing doctor
             doc = Doctor.objects.filter(id=int(doc_id)).first()
             if not doc:
                 return JsonResponse({'success': False, 'message': 'Doctor not found'}, status=404)
+            if action == 'verify':
+                doc.verification_tier = 'verified_partner'
+                doc.is_active = True
+                if not doc.license_number:
+                    doc.license_number = f"BMDC-{uuid.uuid4().hex[:6].upper()}"
             if 'is_active' in data:
                 doc.is_active = bool(data['is_active'])
-            if 'license_number' in data:
-                doc.license_number = data['license_number'].strip()
-            if 'consultation_fee' in data:
+            if 'license_number' in data and str(data['license_number']).strip():
+                doc.license_number = str(data['license_number']).strip()
+            if 'consultation_fee' in data and str(data['consultation_fee']).strip() != '':
                 doc.consultation_fee = data['consultation_fee']
             if 'specialization' in data:
                 doc.specialization = data['specialization']
             doc.save()
 
+            if action == 'verify' and not doc.schedules.filter(is_active=True).exists():
+                for day in (6, 0, 1, 2, 3):
+                    DoctorAvailability.objects.get_or_create(
+                        doctor=doc,
+                        day_of_week=day,
+                        start_time=dt_time(17, 0),
+                        defaults={
+                            'end_time': dt_time(20, 0),
+                            'slot_duration_mins': 30,
+                            'chamber_name': doc.hospital or 'Main Chamber',
+                            'is_active': True,
+                        },
+                    )
+                format_doctor_availability_summary(doc)
+
             AuditLog.objects.create(
-                action='DOCTOR_PROFILE_UPDATED',
+                action='DOCTOR_VERIFIED' if action == 'verify' else 'DOCTOR_PROFILE_UPDATED',
                 actor='Hospital Admin',
-                details=f"Updated status/credentials for {doc.doctor_name} (Active: {doc.is_active})."
+                details=f"Updated status/credentials for {doc.doctor_name} (Tier: {doc.verification_tier}, Active: {doc.is_active})."
             )
-            return JsonResponse({'success': True, 'message': f'Doctor #{doc_id} updated'})
+            return JsonResponse({
+                'success': True,
+                'message': f'Doctor #{doc_id} {"verified & onboarded" if action == "verify" else "updated"}',
+                'verification_tier': doc.verification_tier,
+            })
 
         # Onboard new doctor
         name = data.get('doctor_name', '').strip()
@@ -152,15 +226,18 @@ def admin_doctors_view(request):
             return JsonResponse({'success': False, 'message': 'doctor_name and specialization are required'}, status=400)
 
         new_doc = Doctor.objects.create(
+            verification_tier='verified_partner',
             doctor_name=name,
             specialization=spec,
             hospital=data.get('hospital', 'Dhaka Medical College Hospital'),
+            city=data.get('city', 'Dhaka'),
+            location=data.get('city', 'Dhaka'),
             department=data.get('department', spec),
             license_number=data.get('license_number', f"BMDC-{uuid.uuid4().hex[:6].upper()}"),
             consultation_fee=data.get('consultation_fee', 500.00),
             contact=data.get('contact', '+8801700000000'),
             experience=data.get('experience', '5 years'),
-            availability=data.get('availability', 'Daily 9:00 AM - 3:00 PM'),
+            availability=data.get('availability', 'Sun-Thu 5:00 PM - 8:00 PM'),
             bio=data.get('bio', f'Specialist in {spec}.'),
             is_active=True
         )

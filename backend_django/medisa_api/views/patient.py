@@ -8,18 +8,32 @@ import base64
 import bcrypt
 from datetime import datetime
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
-from django.db.models import Count, Sum, Q
+from django.db.models import Case, Count, IntegerField, Sum, Q, Value, When
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from ..models import (
-    User, HealthProfile, Doctor, SymptomSession,
-    TriageReport, Appointment, MedicalDocument, MedicationSchedule,
+    User, HealthProfile, Doctor, DoctorAvailability, SymptomSession,
+    TriageReport, Appointment, AppointmentEvent, MedicalDocument, MedicationSchedule,
     Notification, PatientVital, Prescription, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
+from ..appointment_service import (
+    cancel_appointment,
+    format_doctor_availability_summary,
+    get_doctor_slots_for_date,
+    parse_appointment_datetime,
+    parse_date_param,
+    pay_appointment_fee,
+    record_appointment_event,
+    reschedule_appointment,
+    serialize_appointment,
+    serialize_schedule,
+    validate_appointment_slot,
+)
 from .helpers import (
     issue_auth_token,
     verify_auth_token,
@@ -130,26 +144,8 @@ def appointments_view(request):
         appts = apply_family_filter(
             Appointment.objects.filter(user_id=int(user_id)),
             family_member_id
-        ).select_related('doctor').order_by('-appointment_date')
-        data = []
-        for a in appts:
-            data.append({
-                'id': a.id,
-                'user_id': a.user_id,
-                'family_member_id': a.family_member_id,
-                'doctor_id': a.doctor_id,
-                'appointment_date': a.appointment_date.isoformat(),
-                'notes': a.notes or '',
-                'clinical_notes': a.clinical_notes or '',
-                'status': a.status,
-                'created_at': a.created_at.isoformat(),
-                'doctor_name': a.doctor.doctor_name,
-                'specialization': a.doctor.specialization,
-                'hospital': a.doctor.hospital or '',
-                'location': a.doctor.location or '',
-                'contact': a.doctor.contact or '',
-                'consultation_fee': str(a.doctor.consultation_fee)
-            })
+        ).select_related('doctor', 'user').prefetch_related('invoices', 'events').order_by('-appointment_date')
+        data = [serialize_appointment(a, include_events=True, viewer_role='patient') for a in appts]
         return JsonResponse({'success': True, 'appointments': data})
 
     if request.method == 'POST':
@@ -166,11 +162,25 @@ def appointments_view(request):
         hospital = data.get('hospital', '').strip()
         location = data.get('location', '').strip()
         contact = data.get('contact', '').strip()
-        appt_date = data.get('appointment_date', '').strip()
+        appt_date_raw = data.get('appointment_date', '').strip()
         notes = data.get('notes', '').strip()
+        consultation_type = str(data.get('consultation_type', 'in_person')).strip().lower()
+        if consultation_type not in ('in_person', 'telemedicine'):
+            consultation_type = 'in_person'
+        pay_now = str(data.get('pay_now', '')).strip().lower() in ('1', 'true', 'yes') or data.get('pay_now') is True
+        payment_method = (data.get('payment_method') or 'bKash').strip()
 
-        if not user_id or not appt_date:
+        if not user_id or not appt_date_raw:
             return JsonResponse({'success': False, 'message': 'user_id and appointment_date are required'}, status=400)
+
+        patient = User.objects.filter(id=int(user_id)).first()
+        if not patient:
+            return JsonResponse({'success': False, 'message': 'Patient not found'}, status=404)
+
+        try:
+            parsed_dt = parse_appointment_datetime(appt_date_raw)
+        except ValueError as exc:
+            return JsonResponse({'success': False, 'message': str(exc)}, status=400)
 
         resolved_doctor = None
         # Only look up by integer PK when source is DB and doctor_id is strictly numeric
@@ -202,77 +212,367 @@ def appointments_view(request):
         if not resolved_doctor:
             return JsonResponse({'success': False, 'message': 'Could not resolve doctor details.'}, status=400)
 
-        appt = Appointment.objects.create(
-            user_id=int(user_id),
-            family_member_id=family_member_id,
-            doctor=resolved_doctor,
-            appointment_date=appt_date,
-            notes=notes,
-            status='pending'
-        )
+        if pay_now and resolved_doctor.verification_tier == 'directory_unclaimed':
+            return JsonResponse({
+                'success': False,
+                'message': 'Upfront payment is disabled for unverified directory doctors until the clinic confirms your slot.',
+            }, status=400)
 
-        # Auto-create consultation billing invoice
-        inv = Invoice.objects.create(
-            invoice_id=f"INV-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:5].upper()}",
-            patient_id=int(user_id),
-            doctor=resolved_doctor,
-            service_type=f"{resolved_doctor.specialization} Consultation ({resolved_doctor.doctor_name})",
-            amount=resolved_doctor.consultation_fee,
-            currency='BDT',
-            status='pending'
-        )
+        preferred_window = str(data.get('preferred_window') or '').strip()
+        if preferred_window and resolved_doctor.verification_tier == 'directory_unclaimed':
+            notes = f"[Preferred: {preferred_window}] {notes}".strip()
 
-        # Notify patient and doctor
-        Notification.objects.create(
-            user_id=int(user_id),
-            title='Appointment Requested',
-            message=f'Your appointment request with {resolved_doctor.doctor_name} for {appt_date} is pending confirmation.',
-            type='appointment',
-            link='/appointments'
-        )
-        if resolved_doctor.user:
-            Notification.objects.create(
-                user=resolved_doctor.user,
-                title='New Patient Consultation Request',
-                message=f'New booking received from Patient #{user_id} for {appt_date}.',
-                type='appointment',
-                link='/doctor/appointments'
+        valid_slot, slot_duration, err_msg, err_code = validate_appointment_slot(resolved_doctor, parsed_dt)
+        if not valid_slot:
+            return JsonResponse({'success': False, 'message': err_msg}, status=err_code)
+
+        with transaction.atomic():
+            appt = Appointment.objects.create(
+                user=patient,
+                family_member_id=family_member_id,
+                doctor=resolved_doctor,
+                appointment_date=parsed_dt,
+                consultation_type=consultation_type,
+                duration_mins=slot_duration,
+                fee_amount=resolved_doctor.consultation_fee,
+                payment_status='unpaid',
+                notes=notes,
+                status='pending'
             )
 
+            # Auto-create consultation billing invoice linked to appointment
+            inv = Invoice.objects.create(
+                invoice_id=f"INV-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:5].upper()}",
+                patient=patient,
+                doctor=resolved_doctor,
+                appointment=appt,
+                service_type=f"{resolved_doctor.specialization} Consultation ({resolved_doctor.doctor_name})",
+                amount=resolved_doctor.consultation_fee,
+                currency='BDT',
+                status='pending'
+            )
+
+            patient_full = f"{patient.first_name} {patient.last_name}"
+            record_appointment_event(
+                appt,
+                'booked',
+                actor_role='patient',
+                actor_name=patient_full,
+                details=f"Scheduled {consultation_type.replace('_', ' ')} consultation for {parsed_dt.strftime('%b %d, %Y %I:%M %p')}.",
+                metadata={'consultation_type': consultation_type, 'fee_amount': str(resolved_doctor.consultation_fee), 'invoice_id': inv.invoice_id},
+            )
+
+        if pay_now:
+            pay_ok, pay_msg, pay_code, paid_inv = pay_appointment_fee(
+                appt,
+                payment_method=payment_method,
+                actor_role='patient',
+                actor_name=f"{patient.first_name} {patient.last_name}",
+            )
+            if not pay_ok:
+                return JsonResponse({'success': False, 'message': pay_msg}, status=pay_code)
+            inv = paid_inv
+        else:
+            Notification.objects.create(
+                user=patient,
+                title='Appointment Requested',
+                message=f'Your appointment request with {resolved_doctor.doctor_name} for {parsed_dt.strftime("%b %d, %Y %I:%M %p")} is pending confirmation.',
+                type='appointment',
+                link='/appointments'
+            )
+            if resolved_doctor.user:
+                Notification.objects.create(
+                    user=resolved_doctor.user,
+                    title='New Patient Consultation Request',
+                    message=f'New booking from {patient.first_name} {patient.last_name} for {parsed_dt.strftime("%b %d, %Y %I:%M %p")}.',
+                    type='appointment',
+                    link='/doctor/appointments'
+                )
+
+        appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
         return JsonResponse({
             'success': True,
             'appointment_id': appt.id,
             'doctor_id': resolved_doctor.id,
-            'invoice_id': inv.invoice_id
+            'invoice_id': inv.invoice_id,
+            'appointment': serialize_appointment(appt, include_events=True, viewer_role='patient'),
         })
 
     if request.method == 'PUT':
         data = get_request_data(request)
         appt_id = data.get('id')
-        status = data.get('status', '').strip()
-        clinical_notes = data.get('clinical_notes')
-        if not appt_id or not status:
-            return JsonResponse({'success': False, 'message': 'id and status required'}, status=400)
+        if not appt_id:
+            return JsonResponse({'success': False, 'message': 'id is required'}, status=400)
 
-        appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').first()
+        appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
         if not appt:
             return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
 
-        appt.status = status
+        auth_err = require_auth_if_enabled(request, owner_user_id=appt.user_id)
+        if auth_err:
+            return auth_err
+
+        claims = verify_auth_token(request)
+        actor_role = claims.get('role') if claims else 'patient'
+        action = str(data.get('action') or '').strip().lower()
+        status = str(data.get('status') or '').strip()
+
+        if action == 'pay':
+            ok, msg, code, paid_inv = pay_appointment_fee(
+                appt,
+                payment_method=data.get('payment_method', 'bKash'),
+                actor_role=actor_role,
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'invoice_id': paid_inv.invoice_id,
+                'transaction_ref': paid_inv.transaction_ref,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role),
+            })
+
+        if action == 'reschedule':
+            raw_new_date = data.get('appointment_date') or data.get('new_date')
+            try:
+                new_dt = parse_appointment_datetime(raw_new_date)
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+            ok, msg, code = reschedule_appointment(
+                appt,
+                new_dt,
+                actor_role=actor_role,
+                reason=data.get('reason', ''),
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role),
+            })
+
+        if action == 'cancel' or (not action and status == 'cancelled'):
+            ok, msg, code, policy = cancel_appointment(
+                appt,
+                actor_role=actor_role,
+                reason=data.get('reason') or data.get('cancellation_reason', ''),
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'refund': {
+                    'eligible': policy['eligible'],
+                    'refund_percent': policy['refund_percent'],
+                    'refund_amount': str(policy['refund_amount']),
+                    'refund_status': policy['refund_status'],
+                    'policy_note': policy['policy_note'],
+                },
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role),
+            })
+
+        clinical_notes = data.get('clinical_notes')
+        if not status and clinical_notes is None:
+            return JsonResponse({'success': False, 'message': 'id and status or action required'}, status=400)
+
+        if status:
+            appt.status = status
         if clinical_notes is not None:
             appt.clinical_notes = clinical_notes
         appt.save()
 
-        Notification.objects.create(
-            user=appt.user,
-            title=f'Appointment {status.title()}',
-            message=f'Your appointment #{appt.id} with {appt.doctor.doctor_name} is now {status}.',
-            type='appointment',
-            link='/appointments'
-        )
-        return JsonResponse({'success': True})
+        if status:
+            record_appointment_event(
+                appt,
+                status,
+                actor_role=actor_role,
+                details=f"Appointment status changed to {status}.",
+            )
+            Notification.objects.create(
+                user=appt.user,
+                title=f'Appointment {status.title()}',
+                message=f'Your appointment #{appt.id} with {appt.doctor.doctor_name} is now {status}.',
+                type='appointment',
+                link='/appointments'
+            )
+
+        appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+        return JsonResponse({'success': True, 'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role)})
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+
+@csrf_exempt
+def appointment_pay_view(request, appt_id):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method not in ('POST', 'PUT'):
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    if not appt:
+        return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+    auth_err = require_auth_if_enabled(request, owner_user_id=appt.user_id)
+    if auth_err:
+        return auth_err
+
+    data = get_request_data(request)
+    claims = verify_auth_token(request)
+    actor_role = claims.get('role') if claims else 'patient'
+
+    ok, msg, code, inv = pay_appointment_fee(
+        appt,
+        payment_method=data.get('payment_method', 'bKash'),
+        actor_role=actor_role,
+    )
+    if not ok:
+        return JsonResponse({'success': False, 'message': msg}, status=code)
+
+    appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+    return JsonResponse({
+        'success': True,
+        'message': msg,
+        'invoice_id': inv.invoice_id,
+        'transaction_ref': inv.transaction_ref,
+        'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role),
+    })
+
+
+@csrf_exempt
+def appointment_reschedule_view(request, appt_id):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method not in ('POST', 'PUT'):
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    if not appt:
+        return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+    auth_err = require_auth_if_enabled(request, owner_user_id=appt.user_id)
+    if auth_err:
+        return auth_err
+
+    data = get_request_data(request)
+    claims = verify_auth_token(request)
+    actor_role = claims.get('role') if claims else 'patient'
+
+    try:
+        new_dt = parse_appointment_datetime(data.get('appointment_date') or data.get('new_date'))
+    except ValueError as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+
+    ok, msg, code = reschedule_appointment(
+        appt,
+        new_dt,
+        actor_role=actor_role,
+        reason=data.get('reason', ''),
+    )
+    if not ok:
+        return JsonResponse({'success': False, 'message': msg}, status=code)
+
+    appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+    return JsonResponse({
+        'success': True,
+        'message': msg,
+        'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role),
+    })
+
+
+@csrf_exempt
+def appointment_cancel_view(request, appt_id):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method not in ('POST', 'PUT'):
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    if not appt:
+        return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+    auth_err = require_auth_if_enabled(request, owner_user_id=appt.user_id)
+    if auth_err:
+        return auth_err
+
+    data = get_request_data(request)
+    claims = verify_auth_token(request)
+    actor_role = claims.get('role') if claims else 'patient'
+
+    ok, msg, code, policy = cancel_appointment(
+        appt,
+        actor_role=actor_role,
+        reason=data.get('reason') or data.get('cancellation_reason', ''),
+    )
+    if not ok:
+        return JsonResponse({'success': False, 'message': msg}, status=code)
+
+    appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+    return JsonResponse({
+        'success': True,
+        'message': msg,
+        'refund': {
+            'eligible': policy['eligible'],
+            'refund_percent': policy['refund_percent'],
+            'refund_amount': str(policy['refund_amount']),
+            'refund_status': policy['refund_status'],
+            'policy_note': policy['policy_note'],
+        },
+        'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role),
+    })
+
+
+@csrf_exempt
+def appointment_history_view(request, appt_id):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    if not appt:
+        return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+    auth_err = require_auth_if_enabled(request, owner_user_id=appt.user_id)
+    if auth_err:
+        return auth_err
+
+    claims = verify_auth_token(request)
+    viewer_role = claims.get('role') if claims else 'patient'
+    serialized = serialize_appointment(appt, include_events=True, viewer_role=viewer_role)
+    return JsonResponse({
+        'success': True,
+        'appointment': serialized,
+        'events': serialized.get('events', []),
+    })
+
+
+@csrf_exempt
+def doctor_slots_view(request, doctor_id):
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    doctor = Doctor.objects.filter(id=int(doctor_id), is_active=True).prefetch_related('schedules').first()
+    if not doctor:
+        return JsonResponse({'success': False, 'message': 'Doctor not found'}, status=404)
+
+    try:
+        target_date = parse_date_param(request.GET.get('date'))
+    except ValueError:
+        return JsonResponse({'success': False, 'message': 'Invalid date format (expected YYYY-MM-DD)'}, status=400)
+
+    exclude_raw = request.GET.get('exclude_appointment_id')
+    exclude_id = int(exclude_raw) if exclude_raw and str(exclude_raw).isdigit() else None
+    slots_payload = get_doctor_slots_for_date(doctor, target_date, exclude_appointment_id=exclude_id)
+    return JsonResponse({'success': True, **slots_payload})
 
 
 
@@ -772,33 +1072,90 @@ def doctors_view(request):
         return HttpResponse(status=200)
 
     spec = request.GET.get('specialization', '').strip()
-    loc = request.GET.get('location', '').strip()
+    loc = (request.GET.get('city') or request.GET.get('location') or '').strip()
     q = request.GET.get('search', '').strip()
+    tier = request.GET.get('tier', 'all').strip().lower()
+    ids_raw = request.GET.get('ids', '').strip()
 
-    qs = Doctor.objects.filter(is_active=True)
+    try:
+        page = max(1, int(request.GET.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = min(100, max(1, int(request.GET.get('page_size', 24))))
+    except (TypeError, ValueError):
+        page_size = 24
+
+    base_qs = Doctor.objects.filter(is_active=True)
+    verified_count = base_qs.filter(verification_tier='verified_partner').count()
+    directory_count = base_qs.filter(verification_tier='directory_unclaimed').count()
+
+    qs = base_qs.annotate(
+        tier_rank=Case(
+            When(verification_tier='verified_partner', then=Value(0)),
+            When(verification_tier='claimed', then=Value(1)),
+            default=Value(2),
+            output_field=IntegerField(),
+        )
+    )
+
+    if ids_raw:
+        id_list = [int(x) for x in ids_raw.split(',') if x.strip().isdigit()]
+        if id_list:
+            qs = qs.filter(id__in=id_list)
+    if tier in ('verified_partner', 'claimed', 'directory_unclaimed'):
+        qs = qs.filter(verification_tier=tier)
     if spec:
         qs = qs.filter(specialization__icontains=spec)
     if loc:
-        qs = qs.filter(location__icontains=loc)
+        qs = qs.filter(Q(city__icontains=loc) | Q(location__icontains=loc) | Q(area__icontains=loc))
     if q:
-        qs = qs.filter(doctor_name__icontains=q)
+        qs = qs.filter(
+            Q(doctor_name__icontains=q)
+            | Q(specialization__icontains=q)
+            | Q(focus_areas__icontains=q)
+            | Q(hospital__icontains=q)
+        )
 
-    doctors = [
-        {
+    total = qs.count()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+
+    page_qs = qs.order_by('tier_rank', '-experience_years', 'doctor_name').prefetch_related('schedules')[offset:offset + page_size]
+
+    doctors = []
+    for d in page_qs:
+        active_scheds = [serialize_schedule(s) for s in d.schedules.all() if s.is_active]
+        doctors.append({
             'id': d.id,
             'doctor_name': d.doctor_name,
             'specialization': d.specialization,
             'hospital': d.hospital or '',
             'location': d.location or '',
+            'city': d.city or '',
+            'area': d.area or '',
+            'focus_areas': d.focus_areas or '',
+            'verification_tier': d.verification_tier,
             'availability': d.availability or '',
             'education': d.education or '',
             'experience': d.experience or '',
+            'experience_years': d.experience_years,
             'contact': d.contact or '',
             'bio': d.bio or '',
             'consultation_fee': str(d.consultation_fee),
-            'license_number': d.license_number or ''
-        }
-        for d in qs
-    ]
-    return JsonResponse({'success': True, 'doctors': doctors})
+            'license_number': d.license_number or '',
+            'has_structured_schedule': bool(active_scheds),
+            'schedules': active_scheds,
+        })
+
+    return JsonResponse({
+        'success': True,
+        'doctors': doctors,
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+        'total_pages': total_pages,
+        'verified_count': verified_count,
+        'directory_count': directory_count,
+    })
 

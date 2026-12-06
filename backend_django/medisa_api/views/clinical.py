@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import uuid
@@ -20,6 +21,7 @@ from ..models import (
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
+from ..appointment_service import pay_appointment_fee
 from .helpers import (
     issue_auth_token,
     verify_auth_token,
@@ -248,31 +250,111 @@ def emergency_card_view(request):
 
 @csrf_exempt
 def invoices_view(request):
-    """SaaS billing statements, receipts, and payment transactions."""
+    """SaaS billing statements, receipts, fee settlement, and refund status."""
     if request.method == 'OPTIONS':
         return HttpResponse(status=200)
 
-    user_id = request.GET.get('user_id')
-    qs = Invoice.objects.all().select_related('patient', 'doctor').order_by('-created_at')
-    if user_id:
-        qs = qs.filter(patient_id=int(user_id))
+    if request.method == 'GET':
+        user_id = request.GET.get('user_id')
+        if user_id:
+            auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+            if auth_err:
+                return auth_err
+        else:
+            auth_err = require_auth_if_enabled(request, allowed_roles=['admin', 'doctor'])
+            if auth_err:
+                return auth_err
 
-    data = [
-        {
-            'id': inv.id,
+        qs = Invoice.objects.all().select_related('patient', 'doctor', 'appointment').order_by('-created_at')
+        if user_id:
+            qs = qs.filter(patient_id=int(user_id))
+
+        data = [
+            {
+                'id': inv.id,
+                'invoice_id': inv.invoice_id,
+                'patient_id': inv.patient.id,
+                'patient_name': f"{inv.patient.first_name} {inv.patient.last_name}",
+                'doctor_name': inv.doctor.doctor_name if inv.doctor else 'Hospital Platform',
+                'appointment_id': inv.appointment_id,
+                'service_type': inv.service_type,
+                'amount': str(inv.amount),
+                'currency': inv.currency,
+                'status': inv.status,
+                'payment_method': inv.payment_method or '',
+                'transaction_ref': inv.transaction_ref or '',
+                'paid_at': inv.paid_at.isoformat() if inv.paid_at else None,
+                'refund_amount': str(inv.refund_amount),
+                'refund_reason': inv.refund_reason or '',
+                'refunded_at': inv.refunded_at.isoformat() if inv.refunded_at else None,
+                'created_at': inv.created_at.isoformat()
+            }
+            for inv in qs[:50]
+        ]
+        return JsonResponse({'success': True, 'invoices': data})
+
+    if request.method in ('POST', 'PUT'):
+        data = get_request_data(request)
+        action = str(data.get('action') or 'pay').strip().lower()
+        inv_id_raw = data.get('invoice_id') or data.get('id')
+        payment_method = (data.get('payment_method') or 'bKash').strip() or 'bKash'
+
+        if action != 'pay' or not inv_id_raw:
+            return JsonResponse({'success': False, 'message': 'invoice_id and action=pay required'}, status=400)
+
+        inv = None
+        if str(inv_id_raw).isdigit():
+            inv = Invoice.objects.filter(id=int(inv_id_raw)).select_related('patient', 'doctor', 'appointment').first()
+        if not inv:
+            inv = Invoice.objects.filter(invoice_id=str(inv_id_raw).strip()).select_related('patient', 'doctor', 'appointment').first()
+        if not inv:
+            return JsonResponse({'success': False, 'message': 'Invoice not found'}, status=404)
+
+        auth_err = require_auth_if_enabled(request, owner_user_id=inv.patient_id)
+        if auth_err:
+            return auth_err
+
+        if inv.appointment:
+            claims = verify_auth_token(request)
+            actor_role = claims.get('role') if claims else 'patient'
+            ok, msg, code, updated_inv = pay_appointment_fee(
+                inv.appointment,
+                payment_method=payment_method,
+                actor_role=actor_role,
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'invoice_id': updated_inv.invoice_id,
+                'transaction_ref': updated_inv.transaction_ref,
+                'status': updated_inv.status,
+            })
+
+        if inv.status == 'paid':
+            return JsonResponse({'success': False, 'message': 'Invoice is already paid'}, status=400)
+        if inv.status in ('cancelled', 'refunded'):
+            return JsonResponse({'success': False, 'message': f'Cannot pay a {inv.status} invoice'}, status=400)
+
+        now = timezone.now()
+        clean_method = re.sub(r'[^A-Z0-9]', '', payment_method.upper())[:8] or 'PAY'
+        txn_ref = f"TXN-{clean_method}-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        inv.status = 'paid'
+        inv.payment_method = payment_method
+        inv.transaction_ref = txn_ref
+        inv.paid_at = now
+        inv.save()
+
+        return JsonResponse({
+            'success': True,
+            'message': 'Invoice paid successfully.',
             'invoice_id': inv.invoice_id,
-            'patient_id': inv.patient.id,
-            'patient_name': f"{inv.patient.first_name} {inv.patient.last_name}",
-            'doctor_name': inv.doctor.doctor_name if inv.doctor else 'Hospital Platform',
-            'service_type': inv.service_type,
-            'amount': str(inv.amount),
-            'currency': inv.currency,
+            'transaction_ref': inv.transaction_ref,
             'status': inv.status,
-            'created_at': inv.created_at.isoformat()
-        }
-        for inv in qs[:30]
-    ]
-    return JsonResponse({'success': True, 'invoices': data})
+        })
+
+    return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
 
 
