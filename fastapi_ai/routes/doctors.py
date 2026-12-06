@@ -21,15 +21,6 @@ DATA_DIR = os.path.join(
     "data",
 )
 
-DEMO_DOCTORS = [
-    {"id": 1, "source": "demo", "doctor_name": "Dr. Rahim Ahmed", "specialization": "Cardiologist", "hospital": "Dhaka Medical College", "location": "Dhaka", "availability": "Mon-Fri"},
-    {"id": 2, "source": "demo", "doctor_name": "Dr. Nasrin Islam", "specialization": "Medicine Specialist", "hospital": "Square Hospital", "location": "Dhaka", "availability": "Sun-Thu"},
-    {"id": 3, "source": "demo", "doctor_name": "Dr. Karim Hossain", "specialization": "Neurologist", "hospital": "BIRDEM General Hospital", "location": "Dhaka", "availability": "Mon-Wed"},
-    {"id": 4, "source": "demo", "doctor_name": "Dr. Fatema Begum", "specialization": "Pediatrician", "hospital": "Shishu Hospital", "location": "Chittagong", "availability": "Sat-Thu"},
-    {"id": 5, "source": "demo", "doctor_name": "Dr. Arif Siddiqui", "specialization": "Dermatologist", "hospital": "Apollo Hospital", "location": "Dhaka", "availability": "Mon-Sat"},
-    {"id": 6, "source": "demo", "doctor_name": "Dr. Tariq Rahman", "specialization": "Gastroenterologist", "hospital": "Labaid Specialized", "location": "Dhaka", "availability": "Mon-Thu"},
-]
-
 STOPWORDS = {
     "a", "about", "after", "also", "am", "an", "and", "are", "as", "at", "be",
     "been", "but", "by", "can", "days", "do", "for", "from", "had", "has",
@@ -451,7 +442,7 @@ def _recommend_doctors(
     urgency = _param(urgency) or report_urgency
     limit = _bounded_limit(limit)
 
-    doctors = load_doctors_from_csv() or DEMO_DOCTORS
+    doctors = load_doctors_from_csv() or []
     assessment_text = " ".join(
         _clean(part)
         for part in [symptom, possible_condition, report_text, urgency, conversation_text]

@@ -14,18 +14,6 @@ const nextConfig = {
         destination: `${aiUrl}/:path*`,
       },
       {
-        source: '/backend_php/api/:path*',
-        destination: `${djangoUrl}/api/:path*`,
-      },
-      {
-        source: '/backend_php/auth/:path*',
-        destination: `${djangoUrl}/auth/:path*`,
-      },
-      {
-        source: '/backend_php/uploads/:path*',
-        destination: `${djangoUrl}/uploads/:path*`,
-      },
-      {
         source: '/uploads/:path*',
         destination: `${djangoUrl}/uploads/:path*`,
       },
