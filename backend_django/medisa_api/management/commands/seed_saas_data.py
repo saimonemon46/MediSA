@@ -1,15 +1,29 @@
-import os
 import uuid
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+from decimal import Decimal
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 from medisa_api.models import (
-    User, HealthProfile, Doctor, Appointment,
-    TriageReport, MedicationSchedule, Notification,
+    User, HealthProfile, Doctor, DoctorAvailability, Appointment, AppointmentEvent,
+    TriageReport, MedicationSchedule, Notification, MedicalDocument,
     PatientVital, Prescription, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
+from medisa_api.appointment_service import format_doctor_availability_summary
 from medisa_api.views import hash_password
+
+
+def _find_chamber_dt(valid_days, hour, minute, min_days_ahead=1, past=False):
+    tz = timezone.get_current_timezone()
+    today = timezone.localdate()
+    step = -1 if past else 1
+    start = abs(min_days_ahead)
+    for offset in range(start, start + 14):
+        cand_date = today + timedelta(days=step * offset)
+        if cand_date.weekday() in valid_days:
+            return timezone.make_aware(datetime.combine(cand_date, time(hour, minute)), tz)
+    cand_date = today + timedelta(days=step * start)
+    return timezone.make_aware(datetime.combine(cand_date, time(hour, minute)), tz)
 
 
 class Command(BaseCommand):
@@ -79,22 +93,183 @@ class Command(BaseCommand):
                 department='Cardiology',
                 hospital='Dhaka Medical College Hospital',
                 location='Dhaka',
-                availability='Mon-Fri 10:00 AM - 2:00 PM',
+                availability='Sun-Thu 5:00 PM - 8:00 PM; Sat 10:00 AM - 1:00 PM',
                 education='MBBS, FCPS (Cardiology), MD',
                 experience='14 years',
                 contact='+8801711111111',
                 bio='Senior Consultant Cardiologist specializing in interventional cardiology and preventative cardiovascular health.',
                 license_number='BMDC-DOC-7712',
-                consultation_fee=800.00,
+                consultation_fee=Decimal('1200.00'),
                 is_active=True
             )
         else:
             doc_record.user = doctor_user
             doc_record.license_number = 'BMDC-DOC-7712'
-            doc_record.consultation_fee = 800.00
+            doc_record.consultation_fee = Decimal('1200.00')
             doc_record.department = 'Cardiology'
+            doc_record.verification_tier = 'verified_partner'
+            doc_record.city = 'Dhaka'
+            doc_record.experience_years = 14.0
             doc_record.save()
         self.stdout.write(f"  [OK] Doctor User: {doctor_user.email} -> {doc_record.doctor_name}")
+
+        # Ensure Doctors 2-6 exist and seed structured DoctorAvailability chamber hours for all 6 doctors
+        doctor_catalog = [
+            {
+                'doctor_name': 'Dr. Rahim Ahmed',
+                'specialization': 'Cardiologist',
+                'department': 'Cardiology',
+                'hospital': 'Dhaka Medical College Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, FCPS (Cardiology), MD',
+                'experience': '14 years',
+                'contact': '+8801711111111',
+                'bio': 'Senior consultant in cardiovascular diseases and interventional cardiology.',
+                'fee': Decimal('1200.00'),
+                'schedules': [
+                    (6, time(17, 0), time(20, 0), 30),
+                    (0, time(17, 0), time(20, 0), 30),
+                    (1, time(17, 0), time(20, 0), 30),
+                    (2, time(17, 0), time(20, 0), 30),
+                    (3, time(17, 0), time(20, 0), 30),
+                    (5, time(10, 0), time(13, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Nasrin Islam',
+                'specialization': 'Medicine Specialist',
+                'department': 'Internal Medicine',
+                'hospital': 'Square Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, MD (Internal Medicine)',
+                'experience': '10 years',
+                'contact': '+8801722222222',
+                'bio': 'Specialist in complex internal medicine, infectious diseases, and diabetes care.',
+                'fee': Decimal('1000.00'),
+                'schedules': [
+                    (6, time(16, 0), time(20, 0), 30),
+                    (0, time(16, 0), time(20, 0), 30),
+                    (1, time(16, 0), time(20, 0), 30),
+                    (2, time(16, 0), time(20, 0), 30),
+                    (3, time(16, 0), time(20, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Karim Hossain',
+                'specialization': 'Neurologist',
+                'department': 'Neurology',
+                'hospital': 'BIRDEM General Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, FCPS (Neurology)',
+                'experience': '15 years',
+                'contact': '+8801733333333',
+                'bio': 'Expert in migraine management, stroke recovery, and neuropathy.',
+                'fee': Decimal('1500.00'),
+                'schedules': [
+                    (0, time(17, 0), time(20, 0), 30),
+                    (1, time(17, 0), time(20, 0), 30),
+                    (2, time(17, 0), time(20, 0), 30),
+                    (5, time(17, 0), time(20, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Fatema Begum',
+                'specialization': 'Pediatrician',
+                'department': 'Pediatrics',
+                'hospital': 'Dhaka Shishu Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, DCH, FCPS (Pediatrics)',
+                'experience': '8 years',
+                'contact': '+8801744444444',
+                'bio': 'Dedicated pediatrician specializing in neonatal and child health care.',
+                'fee': Decimal('800.00'),
+                'schedules': [
+                    (5, time(9, 0), time(13, 0), 20),
+                    (6, time(9, 0), time(13, 0), 20),
+                    (0, time(9, 0), time(13, 0), 20),
+                    (1, time(9, 0), time(13, 0), 20),
+                    (2, time(9, 0), time(13, 0), 20),
+                    (3, time(9, 0), time(13, 0), 20),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Arif Siddiqui',
+                'specialization': 'Dermatologist',
+                'department': 'Dermatology',
+                'hospital': 'Evercare Hospital Dhaka',
+                'location': 'Dhaka',
+                'education': 'MBBS, DDV, FCPS (Dermatology)',
+                'experience': '11 years',
+                'contact': '+8801755555555',
+                'bio': 'Specializes in allergy testing, inflammatory skin diseases, and dermatologic surgery.',
+                'fee': Decimal('1200.00'),
+                'schedules': [
+                    (5, time(17, 0), time(21, 0), 30),
+                    (6, time(17, 0), time(21, 0), 30),
+                    (0, time(17, 0), time(21, 0), 30),
+                    (1, time(17, 0), time(21, 0), 30),
+                    (2, time(17, 0), time(21, 0), 30),
+                    (3, time(17, 0), time(21, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Tariq Rahman',
+                'specialization': 'Gastroenterologist',
+                'department': 'Gastroenterology',
+                'hospital': 'Labaid Specialized Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, MD (Gastroenterology)',
+                'experience': '14 years',
+                'contact': '+8801766666666',
+                'bio': 'Consultant in gastrointestinal disorders, endoscopy, and liver pathology.',
+                'fee': Decimal('1100.00'),
+                'schedules': [
+                    (6, time(17, 0), time(20, 0), 30),
+                    (0, time(17, 0), time(20, 0), 30),
+                    (1, time(17, 0), time(20, 0), 30),
+                    (2, time(17, 0), time(20, 0), 30),
+                ],
+            },
+        ]
+
+        doctors_by_name = {}
+        for item in doctor_catalog:
+            doc_obj, _ = Doctor.objects.get_or_create(
+                doctor_name=item['doctor_name'],
+                defaults={
+                    'specialization': item['specialization'],
+                    'department': item['department'],
+                    'hospital': item['hospital'],
+                    'location': item['location'],
+                    'education': item['education'],
+                    'experience': item['experience'],
+                    'contact': item['contact'],
+                    'bio': item['bio'],
+                    'consultation_fee': item['fee'],
+                    'is_active': True,
+                }
+            )
+            doc_obj.consultation_fee = item['fee']
+            doc_obj.department = item['department']
+            doc_obj.verification_tier = 'verified_partner'
+            doc_obj.city = item['location'] or 'Dhaka'
+            doc_obj.save(update_fields=['consultation_fee', 'department', 'verification_tier', 'city'])
+
+            for day, start_t, end_t, dur in item['schedules']:
+                DoctorAvailability.objects.update_or_create(
+                    doctor=doc_obj,
+                    day_of_week=day,
+                    start_time=start_t,
+                    defaults={
+                        'end_time': end_t,
+                        'slot_duration_mins': dur,
+                        'chamber_name': doc_obj.hospital,
+                        'is_active': True,
+                    }
+                )
+            format_doctor_availability_summary(doc_obj)
+            doctors_by_name[item['doctor_name']] = doc_obj
+        self.stdout.write("  [OK] Doctor Schedules: Structured chamber hours & fees seeded for 6 specialists")
 
         # 4. Hospital ERP Departments & Bed Allocation
         departments_data = [
@@ -342,4 +517,445 @@ class Command(BaseCommand):
         )
         self.stdout.write(f"  [OK] OPD Queue Tokens: CARD-101 (Calling) & CARD-102 (Waiting) seeded")
 
+        # 14. Additional Realistic Patients, Triage Reports, Medical Documents & Lab Orders
+        sarah_user, _ = User.objects.get_or_create(
+            email='sarah.rahman@example.com',
+            defaults={
+                'first_name': 'Sarah',
+                'last_name': 'Rahman',
+                'phone': '+8801812345678',
+                'dob': '1985-08-22',
+                'password_hash': pw_hash,
+                'role': 'patient',
+            }
+        )
+        HealthProfile.objects.get_or_create(
+            user=sarah_user,
+            defaults={
+                'blood_group': 'B+',
+                'allergies': 'None',
+                'chronic_conditions': 'Migraine with Aura',
+                'emergency_contact': '+8801899887766'
+            }
+        )
+
+        tanvir_user, _ = User.objects.get_or_create(
+            email='tanvir.hasan@example.com',
+            defaults={
+                'first_name': 'Tanvir',
+                'last_name': 'Hasan',
+                'phone': '+8801911223344',
+                'dob': '1993-03-11',
+                'password_hash': pw_hash,
+                'role': 'patient',
+            }
+        )
+        HealthProfile.objects.get_or_create(
+            user=tanvir_user,
+            defaults={
+                'blood_group': 'A+',
+                'allergies': 'Aspirin, Shellfish',
+                'chronic_conditions': 'Eczema, Borderline Hyperlipidemia',
+                'emergency_contact': '+8801911000111 (Father)'
+            }
+        )
+
+        nusrat_user, _ = User.objects.get_or_create(
+            email='nusrat.jahan@example.com',
+            defaults={
+                'first_name': 'Nusrat',
+                'last_name': 'Jahan',
+                'phone': '+8801611223355',
+                'dob': '1996-11-04',
+                'password_hash': pw_hash,
+                'role': 'patient',
+            }
+        )
+        HealthProfile.objects.get_or_create(
+            user=nusrat_user,
+            defaults={
+                'blood_group': 'AB+',
+                'allergies': 'Penicillin',
+                'chronic_conditions': 'Iron Deficiency Anemia',
+                'emergency_contact': '+8801611998877 (Mother)'
+            }
+        )
+
+        # Seed rich vitals for Tanvir & Nusrat
+        PatientVital.objects.get_or_create(
+            user=tanvir_user,
+            systolic=126,
+            diastolic=84,
+            defaults={
+                'blood_glucose': 5.6,
+                'heart_rate': 76,
+                'temperature': 98.4,
+                'weight': 71.0,
+                'height': 172.0,
+                'bmi': 24.0,
+                'recorded_at': now - timedelta(days=2),
+                'notes': 'Pre-consultation checkup'
+            }
+        )
+        PatientVital.objects.get_or_create(
+            user=nusrat_user,
+            systolic=108,
+            diastolic=70,
+            defaults={
+                'blood_glucose': 5.1,
+                'heart_rate': 88,
+                'temperature': 98.7,
+                'weight': 54.0,
+                'height': 160.0,
+                'bmi': 21.1,
+                'recorded_at': now - timedelta(days=1),
+                'notes': 'Palpitations check'
+            }
+        )
+
+        # Seed rich Triage Reports for John Doe, Tanvir, Nusrat, Sarah
+        TriageReport.objects.get_or_create(
+            session_id='SESS-CARD-JOHN-01',
+            defaults={
+                'user': patient_user,
+                'possible_condition': 'Exertional Dyspnea / Stage 1 Hypertension Evaluation',
+                'urgency': 'high',
+                'recommended_specialist': 'Cardiologist',
+                'reasoning': 'Elevated home blood pressure (136/88 mmHg) accompanied by intermittent chest tightness on exertion warrants prompt cardiology assessment and ECG review.',
+                'guidance': 'Avoid heavy physical exertion until evaluated. Record morning and evening blood pressure readings and seek immediate emergency care if chest pain radiates or persists >15 minutes.',
+                'explanation': 'Differential indicates hypertension-related cardiac strain vs stable angina.',
+                'symptoms_listed': ['Exertional shortness of breath', 'Mild chest tightness', 'Elevated BP'],
+                'differential_diagnoses': [
+                    {'rank': 1, 'condition': 'Stage 1 Hypertension with Exertional Strain', 'confidence': 0.78, 'likelihood_category': 'high', 'reasoning': 'Consistent elevated systolic/diastolic readings.'},
+                    {'rank': 2, 'condition': 'Stable Angina Evaluation', 'confidence': 0.54, 'likelihood_category': 'moderate', 'reasoning': 'Triggered by stair climbing, relieved by rest.'},
+                ],
+                'urgency_assessment': {'urgency_level': 'URGENT', 'immediate_actions': 'Schedule cardiology consult within 24-48 hours and review ECG.'},
+                'created_at': now - timedelta(days=2),
+            }
+        )
+        TriageReport.objects.get_or_create(
+            session_id='SESS-DERM-TANVIR-01',
+            defaults={
+                'user': tanvir_user,
+                'possible_condition': 'Atopic Dermatitis Flare-up',
+                'urgency': 'medium',
+                'recommended_specialist': 'Dermatologist',
+                'reasoning': 'Pruritic erythematous patches on flexural creases persisting for 10 days match atopic dermatitis flare.',
+                'guidance': 'Apply fragrance-free emollient twice daily and avoid harsh soaps until dermatology follow-up.',
+                'symptoms_listed': ['Itchy red skin patches', 'Dryness on forearm', 'Mild scaling'],
+                'differential_diagnoses': [
+                    {'rank': 1, 'condition': 'Atopic Dermatitis (Eczema)', 'confidence': 0.84, 'likelihood_category': 'high', 'reasoning': 'History of eczema + classic flexural distribution.'},
+                    {'rank': 2, 'condition': 'Contact Dermatitis', 'confidence': 0.45, 'likelihood_category': 'low', 'reasoning': 'Possible detergent trigger.'},
+                ],
+                'urgency_assessment': {'urgency_level': 'SOON', 'immediate_actions': 'Consult Dermatologist within 3-5 days.'},
+                'created_at': now - timedelta(days=7),
+            }
+        )
+        TriageReport.objects.get_or_create(
+            session_id='SESS-CARD-NUSRAT-01',
+            defaults={
+                'user': nusrat_user,
+                'possible_condition': 'Tachycardia Secondary to Anemia',
+                'urgency': 'medium',
+                'recommended_specialist': 'Cardiologist',
+                'reasoning': 'Resting heart rate 88-98 bpm with fatigue and documented iron deficiency anemia.',
+                'guidance': 'Hydrate well, avoid excess caffeine, and bring latest CBC/Ferritin labs to cardiology appointment.',
+                'symptoms_listed': ['Palpitations', 'Fatigue', 'Lightheadedness on standing'],
+                'differential_diagnoses': [
+                    {'rank': 1, 'condition': 'Anemia-Induced Sinus Tachycardia', 'confidence': 0.79, 'likelihood_category': 'high', 'reasoning': 'Correlates with chronic iron deficiency anemia.'},
+                ],
+                'urgency_assessment': {'urgency_level': 'SOON', 'immediate_actions': 'Follow up with Cardiologist and hematology labs.'},
+                'created_at': now - timedelta(days=4),
+            }
+        )
+
+        # Seed MedicalDocument records with AI extraction metadata for Doctor Report Viewer
+        MedicalDocument.objects.get_or_create(
+            stored_name='seed_ecg_john_2026.pdf',
+            defaults={
+                'user': patient_user,
+                'original_name': '12_Lead_ECG_Report_John_Doe.pdf',
+                'file_path': 'documents/seed_ecg_john_2026.pdf',
+                'document_type': 'Diagnostic ECG Report',
+                'file_size': 248320,
+                'mime_type': 'application/pdf',
+                'ai_analysis': {
+                    'document_type': 'Diagnostic ECG Report',
+                    'summary': 'Normal sinus rhythm at 78 bpm. Mild left ventricular hypertrophy voltage criteria; no acute ST-segment elevation.',
+                    'medications': [],
+                },
+                'uploaded_at': now - timedelta(days=2),
+            }
+        )
+        MedicalDocument.objects.get_or_create(
+            stored_name='seed_lipid_tanvir_2026.pdf',
+            defaults={
+                'user': tanvir_user,
+                'original_name': 'Lipid_Profile_Lab_Tanvir.pdf',
+                'file_path': 'documents/seed_lipid_tanvir_2026.pdf',
+                'document_type': 'Pathology Lab Report',
+                'file_size': 184120,
+                'mime_type': 'application/pdf',
+                'ai_analysis': {
+                    'document_type': 'Pathology Lab Report',
+                    'summary': 'Total Cholesterol: 218 mg/dL (Borderline High), LDL: 142 mg/dL, HDL: 44 mg/dL, Triglycerides: 160 mg/dL.',
+                    'medications': [],
+                },
+                'uploaded_at': now - timedelta(days=5),
+            }
+        )
+
+        # Seed Lab Orders for Tanvir & Nusrat
+        LabOrder.objects.get_or_create(
+            patient=nusrat_user,
+            test_name='Serum Ferritin & Complete Blood Count (CBC)',
+            defaults={
+                'doctor': doc_record,
+                'category': 'Hematology',
+                'urgency': 'routine',
+                'status': 'completed',
+                'results_summary': 'Hemoglobin: 10.4 g/dL (LOW), Serum Ferritin: 9 ng/mL (LOW - Iron deficiency).',
+                'abnormal_flag': True,
+            }
+        )
+
+        # 15. Real-Life Appointment Lifecycle Seed Data (Schedule, Paid, Rescheduled, Completed+SOAP, Refunded)
+        doc_nasrin = doctors_by_name['Dr. Nasrin Islam']
+        doc_karim = doctors_by_name['Dr. Karim Hossain']
+        doc_arif = doctors_by_name['Dr. Arif Siddiqui']
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-01').exists():
+            dt_1 = _find_chamber_dt({6, 0, 1, 2, 3}, 17, 30, min_days_ahead=2)
+            a1 = Appointment.objects.create(
+                user=patient_user,
+                doctor=doc_record,
+                appointment_date=dt_1,
+                consultation_type='in_person',
+                duration_mins=30,
+                fee_amount=doc_record.consultation_fee,
+                payment_status='paid',
+                notes='Follow-up on elevated home BP (136/88) and ECG report review.',
+                status='confirmed',
+            )
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-01',
+                patient=patient_user,
+                doctor=doc_record,
+                appointment=a1,
+                service_type=f"{doc_record.specialization} Consultation ({doc_record.doctor_name})",
+                amount=doc_record.consultation_fee,
+                currency='BDT',
+                status='paid',
+                payment_method='bKash',
+                transaction_ref='TXN-BKASH-SEED01',
+                paid_at=now - timedelta(hours=6),
+            )
+            AppointmentEvent.objects.create(appointment=a1, event_type='booked', actor_role='patient', actor_name='John Doe', details='Booked 5:30 PM evening chamber slot.')
+            AppointmentEvent.objects.create(appointment=a1, event_type='paid', actor_role='patient', actor_name='John Doe', details=f'Paid ৳{doc_record.consultation_fee} BDT via bKash (TXN-BKASH-SEED01).')
+            AppointmentEvent.objects.create(appointment=a1, event_type='confirmed', actor_role='system', actor_name='MediSA Billing', details='Auto-confirmed upon payment.')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-02').exists():
+            dt_2 = _find_chamber_dt({6, 0, 1, 2, 3}, 18, 0, min_days_ahead=3)
+            a2 = Appointment.objects.create(
+                user=patient_user,
+                doctor=doc_nasrin,
+                appointment_date=dt_2,
+                consultation_type='telemedicine',
+                duration_mins=30,
+                fee_amount=doc_nasrin.consultation_fee,
+                payment_status='unpaid',
+                notes='Persistent evening fever and platelet count review.',
+                status='pending',
+            )
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-02',
+                patient=patient_user,
+                doctor=doc_nasrin,
+                appointment=a2,
+                service_type=f"{doc_nasrin.specialization} Consultation ({doc_nasrin.doctor_name})",
+                amount=doc_nasrin.consultation_fee,
+                currency='BDT',
+                status='pending',
+            )
+            AppointmentEvent.objects.create(appointment=a2, event_type='booked', actor_role='patient', actor_name='John Doe', details='Booked 6:00 PM telemedicine slot; awaiting fee payment.')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-03').exists():
+            dt_3 = _find_chamber_dt({6, 0, 1, 2, 3}, 18, 30, min_days_ahead=4)
+            dt_3_old = _find_chamber_dt({6, 0, 1, 2, 3}, 17, 0, min_days_ahead=2)
+            a3 = Appointment.objects.create(
+                user=tanvir_user,
+                doctor=doc_record,
+                appointment_date=dt_3,
+                consultation_type='telemedicine',
+                duration_mins=30,
+                fee_amount=doc_record.consultation_fee,
+                payment_status='paid',
+                reschedule_count=1,
+                rescheduled_from=dt_3_old,
+                notes='Lipid profile borderline LDL review and cardiovascular risk check.',
+                status='rescheduled',
+            )
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-03',
+                patient=tanvir_user,
+                doctor=doc_record,
+                appointment=a3,
+                service_type=f"{doc_record.specialization} Consultation ({doc_record.doctor_name})",
+                amount=doc_record.consultation_fee,
+                currency='BDT',
+                status='paid',
+                payment_method='Nagad',
+                transaction_ref='TXN-NAGAD-SEED03',
+                paid_at=now - timedelta(days=1),
+            )
+            AppointmentEvent.objects.create(appointment=a3, event_type='booked', actor_role='patient', actor_name='Tanvir Hasan', details='Initial slot booked for 5:00 PM.')
+            AppointmentEvent.objects.create(appointment=a3, event_type='paid', actor_role='patient', actor_name='Tanvir Hasan', details=f'Paid ৳{doc_record.consultation_fee} BDT via Nagad (TXN-NAGAD-SEED03).')
+            AppointmentEvent.objects.create(appointment=a3, event_type='rescheduled', actor_role='patient', actor_name='Tanvir Hasan', details='Rescheduled to 6:30 PM due to office schedule.')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-04').exists():
+            dt_4 = _find_chamber_dt({6, 0, 1, 2, 3}, 17, 0, min_days_ahead=10, past=True)
+            a4 = Appointment.objects.create(
+                user=patient_user,
+                doctor=doc_record,
+                appointment_date=dt_4,
+                consultation_type='in_person',
+                duration_mins=30,
+                fee_amount=doc_record.consultation_fee,
+                payment_status='paid',
+                notes='Initial consultation for exertion dyspnea and Stage 1 Hypertension.',
+                clinical_notes='S: Intermittent dyspnea on stairs x2 weeks.\nO: BP 134/86 mmHg, HR 78 bpm, regular S1/S2.\nA: Stage 1 Hypertension, rule out stable angina.\nP: Started Amlodipine 5mg OD + Aspirin 75mg; ordered 12-Lead ECG & CBC.',
+                status='completed',
+            )
+            rx.appointment = a4
+            rx.save(update_fields=['appointment'])
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-04',
+                patient=patient_user,
+                doctor=doc_record,
+                appointment=a4,
+                service_type=f"{doc_record.specialization} Consultation ({doc_record.doctor_name})",
+                amount=doc_record.consultation_fee,
+                currency='BDT',
+                status='paid',
+                payment_method='Card',
+                transaction_ref='TXN-CARD-SEED04',
+                paid_at=dt_4 - timedelta(days=1),
+            )
+            AppointmentEvent.objects.create(appointment=a4, event_type='booked', actor_role='patient', actor_name='John Doe', details='Booked evening consultation.')
+            AppointmentEvent.objects.create(appointment=a4, event_type='paid', actor_role='patient', actor_name='John Doe', details=f'Paid ৳{doc_record.consultation_fee} BDT via Card.')
+            AppointmentEvent.objects.create(appointment=a4, event_type='completed', actor_role='doctor', actor_name=doc_record.doctor_name, details='Consultation completed; SOAP notes & E-Rx RX-20261120-A89F issued.')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-05').exists():
+            dt_5 = _find_chamber_dt({6, 0, 1, 2, 3}, 19, 0, min_days_ahead=5)
+            a5 = Appointment.objects.create(
+                user=nusrat_user,
+                doctor=doc_record,
+                appointment_date=dt_5,
+                consultation_type='in_person',
+                duration_mins=30,
+                fee_amount=doc_record.consultation_fee,
+                payment_status='refunded',
+                notes='Palpitations and fatigue review.',
+                cancellation_reason='Traveling out of Dhaka; cancelled >24 hours before appointment.',
+                cancelled_by='patient',
+                cancelled_at=now - timedelta(hours=3),
+                refund_amount=doc_record.consultation_fee,
+                refund_status='processed',
+                refunded_at=now - timedelta(hours=3),
+                status='cancelled',
+            )
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-05',
+                patient=nusrat_user,
+                doctor=doc_record,
+                appointment=a5,
+                service_type=f"{doc_record.specialization} Consultation ({doc_record.doctor_name})",
+                amount=doc_record.consultation_fee,
+                currency='BDT',
+                status='refunded',
+                payment_method='bKash',
+                transaction_ref='TXN-BKASH-SEED05',
+                paid_at=now - timedelta(days=1),
+                refund_amount=doc_record.consultation_fee,
+                refund_reason='Full 100% refund (cancelled 24+ hours before appointment).',
+                refunded_at=now - timedelta(hours=3),
+            )
+            AppointmentEvent.objects.create(appointment=a5, event_type='booked', actor_role='patient', actor_name='Nusrat Jahan', details='Booked 7:00 PM chamber slot.')
+            AppointmentEvent.objects.create(appointment=a5, event_type='paid', actor_role='patient', actor_name='Nusrat Jahan', details=f'Paid ৳{doc_record.consultation_fee} BDT via bKash.')
+            AppointmentEvent.objects.create(appointment=a5, event_type='cancelled', actor_role='patient', actor_name='Nusrat Jahan', details='Cancelled 5 days prior due to travel.')
+            AppointmentEvent.objects.create(appointment=a5, event_type='refunded', actor_role='system', actor_name='MediSA Billing', details=f'Refunded ৳{doc_record.consultation_fee} BDT (100%).')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-06').exists():
+            dt_6 = _find_chamber_dt({0, 1, 2, 5}, 18, 0, min_days_ahead=3, past=True)
+            partial_refund = (doc_karim.consultation_fee * Decimal('0.50')).quantize(Decimal('0.01'))
+            a6 = Appointment.objects.create(
+                user=sarah_user,
+                doctor=doc_karim,
+                appointment_date=dt_6,
+                consultation_type='in_person',
+                duration_mins=30,
+                fee_amount=doc_karim.consultation_fee,
+                payment_status='partial_refund',
+                notes='Recurring migraine with aura consultation.',
+                cancellation_reason='Family emergency 10 hours before scheduled consultation.',
+                cancelled_by='patient',
+                cancelled_at=dt_6 - timedelta(hours=10),
+                refund_amount=partial_refund,
+                refund_status='partial',
+                refunded_at=dt_6 - timedelta(hours=10),
+                status='cancelled',
+            )
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-06',
+                patient=sarah_user,
+                doctor=doc_karim,
+                appointment=a6,
+                service_type=f"{doc_karim.specialization} Consultation ({doc_karim.doctor_name})",
+                amount=doc_karim.consultation_fee,
+                currency='BDT',
+                status='partially_refunded',
+                payment_method='Nagad',
+                transaction_ref='TXN-NAGAD-SEED06',
+                paid_at=dt_6 - timedelta(days=2),
+                refund_amount=partial_refund,
+                refund_reason='50% partial refund (cancelled between 2 and 24 hours before appointment).',
+                refunded_at=dt_6 - timedelta(hours=10),
+            )
+            AppointmentEvent.objects.create(appointment=a6, event_type='booked', actor_role='patient', actor_name='Sarah Rahman', details='Booked 6:00 PM Neurology slot.')
+            AppointmentEvent.objects.create(appointment=a6, event_type='paid', actor_role='patient', actor_name='Sarah Rahman', details=f'Paid ৳{doc_karim.consultation_fee} BDT via Nagad.')
+            AppointmentEvent.objects.create(appointment=a6, event_type='cancelled', actor_role='patient', actor_name='Sarah Rahman', details='Cancelled 10h before slot.')
+            AppointmentEvent.objects.create(appointment=a6, event_type='refunded', actor_role='system', actor_name='MediSA Billing', details=f'Refunded ৳{partial_refund} BDT (50% partial refund).')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-07').exists():
+            dt_7 = _find_chamber_dt({5, 6, 0, 1, 2, 3}, 18, 0, min_days_ahead=6, past=True)
+            a7 = Appointment.objects.create(
+                user=tanvir_user,
+                doctor=doc_arif,
+                appointment_date=dt_7,
+                consultation_type='in_person',
+                duration_mins=30,
+                fee_amount=doc_arif.consultation_fee,
+                payment_status='paid',
+                notes='Eczema flare on forearms and dry skin scaling.',
+                clinical_notes='S: Pruritic flexural plaques x10 days.\nO: Mild erythema without secondary infection.\nA: Atopic dermatitis flare.\nP: Prescribed Cetaphil emollient + low-potency topical hydrocortisone x7 days.',
+                status='completed',
+            )
+            Invoice.objects.create(
+                invoice_id='INV-SEED-APPT-07',
+                patient=tanvir_user,
+                doctor=doc_arif,
+                appointment=a7,
+                service_type=f"{doc_arif.specialization} Consultation ({doc_arif.doctor_name})",
+                amount=doc_arif.consultation_fee,
+                currency='BDT',
+                status='paid',
+                payment_method='bKash',
+                transaction_ref='TXN-BKASH-SEED07',
+                paid_at=dt_7 - timedelta(days=1),
+            )
+            AppointmentEvent.objects.create(appointment=a7, event_type='booked', actor_role='patient', actor_name='Tanvir Hasan', details='Booked 6:00 PM Dermatology slot.')
+            AppointmentEvent.objects.create(appointment=a7, event_type='paid', actor_role='patient', actor_name='Tanvir Hasan', details=f'Paid ৳{doc_arif.consultation_fee} BDT via bKash.')
+            AppointmentEvent.objects.create(appointment=a7, event_type='completed', actor_role='doctor', actor_name=doc_arif.doctor_name, details='Dermatology follow-up completed with SOAP notes.')
+
+        self.stdout.write("  [OK] Real-Life Appointments, Payments, Reschedules, Refunds & Patient Reports seeded")
         self.stdout.write(self.style.SUCCESS("[SUCCESS] MediSA SaaS & ERP Database Seeding Complete!"))
