@@ -1,21 +1,48 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Layout from '../../components/Layout';
-import { getDjangoBase, getAiBase } from '../../lib/api';
+import { getDjangoBase, getAiBase, fmtDate, fmtTime, getAuthHeaders } from '../../lib/api';
 
 export default function DoctorPatients() {
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedPatient, setSelectedPatient] = useState(null);
+  const [historyData, setHistoryData] = useState(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'reports' | 'visits' | 'rx_labs' | 'docs'
   const [copilot, setCopilot] = useState(null);
   const [runningCopilot, setRunningCopilot] = useState(false);
+
+  const loadPatientHistory = (patientId) => {
+    if (!patientId) return;
+    setLoadingHistory(true);
+    setHistoryData(null);
+    fetch(`${getDjangoBase()}/doctor/patients/${patientId}/history`, {
+      headers: getAuthHeaders(),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) setHistoryData(res);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingHistory(false));
+  };
+
+  useEffect(() => {
+    if (selectedPatient?.id) {
+      loadPatientHistory(selectedPatient.id);
+      setCopilot(null);
+      setActiveTab('overview');
+    }
+  }, [selectedPatient?.id]);
 
   const runPatientCopilot = async (p) => {
     if (!p) return;
     setRunningCopilot(true);
     setCopilot(null);
     try {
+      const latestVital = historyData?.vitals?.[0] || {};
       const res = await fetch(`${getAiBase()}/clinical-copilot`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -27,7 +54,7 @@ export default function DoctorPatients() {
           chronic_conditions: p.chronic_conditions || '',
           vital_signs: {
             bp: p.last_bp || undefined,
-            blood_glucose: p.last_glucose || undefined,
+            blood_glucose: p.last_glucose || latestVital.blood_glucose || undefined,
           },
         }),
       });
@@ -43,7 +70,7 @@ export default function DoctorPatients() {
     let url = `${getDjangoBase()}/doctor/patients`;
     if (q) url += `?search=${encodeURIComponent(q)}`;
 
-    fetch(url)
+    fetch(url, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -70,7 +97,7 @@ export default function DoctorPatients() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Patient EMR Directory</h1>
-          <p className="page-subtitle">Longitudinal electronic medical records, allergies, triage history, and vital telemetry</p>
+          <p className="page-subtitle">Longitudinal electronic medical records, triage reports, visits, labs, and uploaded scans</p>
         </div>
       </div>
 
@@ -86,7 +113,7 @@ export default function DoctorPatients() {
         <button type="submit" className="btn btn-primary">Search</button>
       </form>
 
-      <div style={{ display: 'grid', gridTemplateColumns: selectedPatient ? '1.2fr 1fr' : '1fr', gap: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: selectedPatient ? '1.1fr 1.2fr' : '1fr', gap: '24px' }}>
         {/* Patients Table */}
         <div className="card">
           <div className="card-body" style={{ padding: '0' }}>
@@ -118,19 +145,17 @@ export default function DoctorPatients() {
                         <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{p.email}</div>
                       </td>
                       <td>
-                        <span className="badge badge-blood">{p.blood_group}</span>
+                        <span className="badge badge-blood">{p.blood_group || 'N/A'}</span>
                       </td>
                       <td style={{ maxWidth: '180px' }}>
                         <small>{p.chronic_conditions}</small>
                       </td>
-                      <td>{p.last_bp || '124/82'}</td>
+                      <td>{p.last_bp || 'Not recorded'}</td>
                       <td>
                         {p.last_triage_condition ? (
-                          <div>
-                            <span className={`urgency-tag tag-${p.last_triage_urgency || 'medium'}`}>
-                              {p.last_triage_condition}
-                            </span>
-                          </div>
+                          <span className={`urgency-tag tag-${p.last_triage_urgency || 'medium'}`}>
+                            {p.last_triage_condition}
+                          </span>
                         ) : (
                           <span style={{ color: 'var(--ink-muted)' }}>—</span>
                         )}
@@ -157,79 +182,232 @@ export default function DoctorPatients() {
             </div>
             <div className="card-body">
               <div className="patient-profile-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
                   <div>
                     <h2 style={{ margin: 0 }}>{selectedPatient.name}</h2>
                     <p style={{ margin: '4px 0 0', color: 'var(--ink-muted)' }}>
-                      {selectedPatient.email} • {selectedPatient.phone || '+8801712345678'}
+                      {selectedPatient.email} · {selectedPatient.phone || 'No phone'}
                     </p>
                   </div>
-                  <div className="blood-circle">{selectedPatient.blood_group}</div>
+                  <div className="blood-circle">{selectedPatient.blood_group || '—'}</div>
                 </div>
 
-                <div className="clinical-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '16px' }}>
-                  <div className="clinical-item alert-danger-box">
-                    <label>⚠️ DRUG ALLERGIES</label>
-                    <p>{selectedPatient.allergies}</p>
-                  </div>
-                  <div className="clinical-item">
-                    <label>CHRONIC CONDITIONS</label>
-                    <p>{selectedPatient.chronic_conditions}</p>
-                  </div>
-                  <div className="clinical-item">
-                    <label>LATEST BLOOD PRESSURE</label>
-                    <p><strong>{selectedPatient.last_bp || '124/82 mmHg'}</strong></p>
-                  </div>
-                  <div className="clinical-item">
-                    <label>ACTIVE MEDICATIONS</label>
-                    <p><strong>{selectedPatient.active_medications_count} Active Prescriptions</strong></p>
-                  </div>
+                {/* Longitudinal EMR Tabs */}
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '14px' }}>
+                  {[
+                    { id: 'overview', label: 'Overview & Vitals' },
+                    { id: 'reports', label: `Triage (${historyData?.triage_reports?.length ?? 0})` },
+                    { id: 'visits', label: `Visits (${historyData?.appointments?.length ?? 0})` },
+                    { id: 'rx_labs', label: `Rx & Labs (${(historyData?.prescriptions?.length ?? 0) + (historyData?.lab_orders?.length ?? 0)})` },
+                    { id: 'docs', label: `Docs (${historyData?.documents?.length ?? 0})` },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      className={`btn-tab ${activeTab === tab.id ? 'active' : ''}`}
+                      onClick={() => setActiveTab(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
 
-                {selectedPatient.last_triage_condition && (
-                  <div className="triage-history-callout" style={{ marginTop: '18px', padding: '12px', background: 'var(--amber-light)', borderRadius: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <strong>Latest AI Triage Assessment:</strong>
-                      <span className={`urgency-tag tag-${selectedPatient.last_triage_urgency}`}>
-                        {selectedPatient.last_triage_urgency?.toUpperCase()}
-                      </span>
+                {activeTab === 'overview' && (
+                  <>
+                    <div className="clinical-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <div className="clinical-item alert-danger-box">
+                        <label>⚠️ DRUG ALLERGIES</label>
+                        <p>{historyData?.patient?.allergies || selectedPatient.allergies}</p>
+                      </div>
+                      <div className="clinical-item">
+                        <label>CHRONIC CONDITIONS</label>
+                        <p>{historyData?.patient?.chronic_conditions || selectedPatient.chronic_conditions}</p>
+                      </div>
+                      <div className="clinical-item">
+                        <label>LATEST BLOOD PRESSURE</label>
+                        <p><strong>{selectedPatient.last_bp ? `${selectedPatient.last_bp} mmHg` : 'Not recorded'}</strong></p>
+                      </div>
+                      <div className="clinical-item">
+                        <label>ACTIVE MEDICATIONS</label>
+                        <p><strong>{selectedPatient.active_medications_count} Active Prescriptions</strong></p>
+                      </div>
                     </div>
-                    <p style={{ margin: '6px 0 0' }}>{selectedPatient.last_triage_condition}</p>
-                  </div>
+
+                    {selectedPatient.last_triage_condition && (
+                      <div className="triage-history-callout" style={{ marginTop: '14px', padding: '12px', background: 'var(--amber-light)', borderRadius: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <strong>Latest AI Triage Assessment:</strong>
+                          <span className={`urgency-tag tag-${selectedPatient.last_triage_urgency}`}>
+                            {selectedPatient.last_triage_urgency?.toUpperCase()}
+                          </span>
+                        </div>
+                        <p style={{ margin: '6px 0 0' }}>{selectedPatient.last_triage_condition}</p>
+                      </div>
+                    )}
+
+                    {historyData?.vitals?.length > 0 && (
+                      <div style={{ marginTop: '14px' }}>
+                        <strong style={{ fontSize: '13px', display: 'block', marginBottom: '6px' }}>Recent Vitals</strong>
+                        {historyData.vitals.slice(0, 4).map((v) => (
+                          <div key={v.id} style={{ padding: '6px 10px', background: 'var(--cream-dark)', borderRadius: '6px', marginBottom: '4px', fontSize: '12px' }}>
+                            {fmtDate(v.recorded_at)}: BP {v.systolic || '—'}/{v.diastolic || '—'} mmHg · Glucose {v.blood_glucose ?? '—'} · HR {v.heart_rate ?? '—'} bpm
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ marginTop: '18px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      <Link href={`/doctor/prescriptions?patient_id=${selectedPatient.id}`} className="btn btn-primary" style={{ flex: 1 }}>
+                        📝 Write E-Prescription
+                      </Link>
+                      <Link href={`/doctor/lab-orders?patient_id=${selectedPatient.id}`} className="btn btn-outline" style={{ flex: 1 }}>
+                        🧪 Order Lab Test
+                      </Link>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => runPatientCopilot(selectedPatient)}
+                        disabled={runningCopilot}
+                      >
+                        {runningCopilot ? 'Running...' : '🤖 AI Co-Pilot'}
+                      </button>
+                    </div>
+
+                    {copilot && (
+                      <div className="copilot-box" style={{ marginTop: '14px' }}>
+                        <strong style={{ color: 'var(--teal)' }}>🤖 AI Co-Pilot Summary</strong>
+                        <div style={{ marginTop: '6px' }}><strong>Assessment:</strong> {copilot.soap?.assessment}</div>
+                        {copilot.red_flags?.length > 0 && (
+                          <div style={{ marginTop: '6px', color: 'var(--red-urgent)', fontWeight: 600 }}>
+                            🚨 {copilot.red_flags.join(' • ')}
+                          </div>
+                        )}
+                        {copilot.drug_interaction_warnings?.length > 0 && (
+                          <div style={{ marginTop: '6px', color: 'var(--amber)', fontWeight: 600 }}>
+                            ⚠️ {copilot.drug_interaction_warnings.join(' • ')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
 
-                <div style={{ marginTop: '20px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                  <Link href={`/doctor/prescriptions?patient_id=${selectedPatient.id}`} className="btn btn-primary" style={{ flex: 1 }}>
-                    📝 Write E-Prescription
-                  </Link>
-                  <Link href={`/doctor/lab-orders?patient_id=${selectedPatient.id}`} className="btn btn-outline" style={{ flex: 1 }}>
-                    🧪 Order Lab Test
-                  </Link>
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    onClick={() => runPatientCopilot(selectedPatient)}
-                    disabled={runningCopilot}
-                  >
-                    {runningCopilot ? 'Running...' : '🤖 AI Co-Pilot'}
-                  </button>
-                </div>
+                {activeTab === 'reports' && (
+                  loadingHistory ? <p className="text-muted">Loading triage reports...</p> : (
+                    <div style={{ maxHeight: '480px', overflowY: 'auto', fontSize: '13px' }}>
+                      {(historyData?.triage_reports || []).length === 0 ? (
+                        <p className="text-muted">No triage reports recorded.</p>
+                      ) : historyData.triage_reports.map((rep) => (
+                        <div key={rep.id} style={{ padding: '12px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '10px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <strong>{rep.possible_condition}</strong>
+                            <span className={`urgency-tag tag-${rep.urgency}`}>{rep.urgency?.toUpperCase()}</span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--ink-muted)', marginTop: '2px' }}>
+                            {fmtDate(rep.created_at)} · Recommended: {rep.recommended_specialist || 'General'}
+                          </div>
+                          {rep.symptoms_listed?.length > 0 && (
+                            <div style={{ marginTop: '6px' }}><strong>Symptoms:</strong> {rep.symptoms_listed.join(', ')}</div>
+                          )}
+                          {rep.reasoning && <div style={{ marginTop: '6px', color: 'var(--ink-muted)' }}>{rep.reasoning}</div>}
+                          {rep.differential_diagnoses?.length > 0 && (
+                            <div style={{ marginTop: '6px', background: 'var(--cream-dark)', padding: '6px 8px', borderRadius: '6px', fontSize: '12px' }}>
+                              <strong>Differential:</strong> {rep.differential_diagnoses.map((dx) => `${dx.condition} (${Math.round((dx.confidence || 0) * 100)}%)`).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                )}
 
-                {copilot && (
-                  <div className="copilot-box">
-                    <strong style={{ color: 'var(--teal)' }}>🤖 AI Co-Pilot Summary</strong>
-                    <div style={{ marginTop: '6px' }}><strong>Assessment:</strong> {copilot.soap?.assessment}</div>
-                    {copilot.red_flags?.length > 0 && (
-                      <div style={{ marginTop: '6px', color: 'var(--red-urgent)', fontWeight: 600 }}>
-                        🚨 {copilot.red_flags.join(' • ')}
-                      </div>
-                    )}
-                    {copilot.drug_interaction_warnings?.length > 0 && (
-                      <div style={{ marginTop: '6px', color: 'var(--amber)', fontWeight: 600 }}>
-                        ⚠️ {copilot.drug_interaction_warnings.join(' • ')}
-                      </div>
-                    )}
-                  </div>
+                {activeTab === 'visits' && (
+                  loadingHistory ? <p className="text-muted">Loading appointments...</p> : (
+                    <div style={{ maxHeight: '480px', overflowY: 'auto', fontSize: '13px' }}>
+                      {(historyData?.appointments || []).length === 0 ? (
+                        <p className="text-muted">No appointments recorded.</p>
+                      ) : historyData.appointments.map((a) => (
+                        <div key={a.id} style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                            <strong>{fmtDate(a.appointment_date)} {fmtTime(a.appointment_date)} · {a.doctor_name}</strong>
+                            <span className={`status-pill status-${a.status}`}>{a.status}</span>
+                          </div>
+                          <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginTop: '2px' }}>
+                            Payment: {a.payment_status} · ৳{a.fee_amount}
+                          </div>
+                          {a.notes && <div style={{ marginTop: '4px' }}>Complaint: {a.notes}</div>}
+                          {a.clinical_notes && (
+                            <pre style={{ whiteSpace: 'pre-wrap', background: 'var(--teal-light)', padding: '8px', borderRadius: '6px', marginTop: '6px', fontFamily: 'inherit', fontSize: '12px' }}>
+                              {a.clinical_notes}
+                            </pre>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                )}
+
+                {activeTab === 'rx_labs' && (
+                  loadingHistory ? <p className="text-muted">Loading prescriptions and labs...</p> : (
+                    <div style={{ maxHeight: '480px', overflowY: 'auto', fontSize: '13px' }}>
+                      <strong style={{ display: 'block', marginBottom: '6px' }}>Prescriptions</strong>
+                      {(historyData?.prescriptions || []).length === 0 ? (
+                        <p className="text-muted">No prescriptions issued.</p>
+                      ) : historyData.prescriptions.map((rx) => (
+                        <div key={rx.id} style={{ padding: '10px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '8px' }}>
+                          <strong>{rx.prescription_code}</strong> — {rx.diagnosis}
+                          <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginTop: '4px' }}>
+                            {(rx.medications || []).map((m) => `${m.name} (${m.dosage})`).join(' · ')}
+                          </div>
+                        </div>
+                      ))}
+
+                      <strong style={{ display: 'block', margin: '12px 0 6px' }}>Lab Requisitions</strong>
+                      {(historyData?.lab_orders || []).length === 0 ? (
+                        <p className="text-muted">No lab orders recorded.</p>
+                      ) : historyData.lab_orders.map((lo) => (
+                        <div key={lo.id} style={{ padding: '10px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <strong>{lo.test_name}</strong>
+                            <span className={`badge ${lo.abnormal_flag ? 'badge-high' : 'badge-low'}`}>
+                              {lo.abnormal_flag ? 'ABNORMAL' : lo.status}
+                            </span>
+                          </div>
+                          {lo.results_summary && <div style={{ marginTop: '4px', color: 'var(--ink-muted)' }}>{lo.results_summary}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                )}
+
+                {activeTab === 'docs' && (
+                  loadingHistory ? <p className="text-muted">Loading documents...</p> : (
+                    <div style={{ maxHeight: '480px', overflowY: 'auto', fontSize: '13px' }}>
+                      {(historyData?.documents || []).length === 0 ? (
+                        <p className="text-muted">No uploaded medical documents.</p>
+                      ) : historyData.documents.map((doc) => (
+                        <div key={doc.id} style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <strong>📄 {doc.original_name}</strong>
+                            <span className="badge">{doc.document_type}</span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--ink-muted)', marginTop: '2px' }}>
+                            Uploaded {fmtDate(doc.uploaded_at)}
+                          </div>
+                          {doc.ai_analysis?.summary && (
+                            <div style={{ marginTop: '6px', color: 'var(--teal)' }}>
+                              <strong>AI Summary:</strong> {doc.ai_analysis.summary}
+                            </div>
+                          )}
+                          <div style={{ marginTop: '6px' }}>
+                            <a href={doc.url} target="_blank" rel="noreferrer" className="btn btn-sm btn-outline">
+                              View File
+                            </a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )
                 )}
               </div>
             </div>

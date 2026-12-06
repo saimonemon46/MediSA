@@ -1,51 +1,91 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../../components/Layout';
-import { getDjangoBase } from '../../lib/api';
+import { getDjangoBase, getAuthHeaders } from '../../lib/api';
 
 export default function AdminDoctors() {
   const [doctors, setDoctors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [search, setSearch] = useState('');
+  const [tier, setTier] = useState('all');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ total: 0, total_pages: 1, verified_count: 0, directory_count: 0 });
 
   // Form state
   const [name, setName] = useState('');
-  const [specialization, setSpecialization] = useState('Cardiology');
+  const [specialization, setSpecialization] = useState('Cardiologist');
   const [hospital, setHospital] = useState('Dhaka Medical College Hospital');
   const [license, setLicense] = useState('');
   const [fee, setFee] = useState('800.00');
   const [contact, setContact] = useState('');
   const [experience, setExperience] = useState('10 years');
 
-  const fetchDoctors = () => {
+  const fetchDoctors = (opts = {}) => {
+    const targetPage = opts.page ?? page;
+    const targetTier = opts.tier ?? tier;
+    const targetSearch = opts.search ?? search;
+
     setLoading(true);
-    fetch(`${getDjangoBase()}/admin/doctors`)
+    const params = new URLSearchParams({
+      page: String(targetPage),
+      page_size: '25',
+      tier: targetTier,
+    });
+    if (targetSearch) params.set('search', targetSearch);
+
+    fetch(`${getDjangoBase()}/admin/doctors?${params.toString()}`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
           setDoctors(res.doctors || []);
+          setPagination({
+            total: res.total || 0,
+            total_pages: res.total_pages || 1,
+            verified_count: res.verified_count || 0,
+            directory_count: res.directory_count || 0,
+          });
         }
       })
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
-    fetchDoctors();
+    fetchDoctors({ page: 1, tier: 'all', search: '' });
   }, []);
 
   const handleToggleActive = (doc) => {
     fetch(`${getDjangoBase()}/admin/doctors`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         id: doc.id,
-        is_active: !doc.is_active
-      })
+        is_active: !doc.is_active,
+      }),
     })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
           setStatusMsg(`Updated active status for ${doc.doctor_name}.`);
+          fetchDoctors();
+        }
+      });
+  };
+
+  const handleVerifyDoctor = (doc) => {
+    fetch(`${getDjangoBase()}/admin/doctors`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        id: doc.id,
+        action: 'verify',
+        consultation_fee: doc.consultation_fee || '1000.00',
+      }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) {
+          setStatusMsg(`${doc.doctor_name} promoted to Verified Partner with 5 PM – 8 PM slots!`);
           fetchDoctors();
         }
       });
@@ -57,7 +97,7 @@ export default function AdminDoctors() {
 
     fetch(`${getDjangoBase()}/admin/doctors`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         doctor_name: name.trim(),
         specialization,
@@ -65,8 +105,8 @@ export default function AdminDoctors() {
         license_number: license || `BMDC-DOC-${Math.floor(1000 + Math.random() * 9000)}`,
         consultation_fee: parseFloat(fee) || 500.0,
         contact: contact || '+8801700000000',
-        experience
-      })
+        experience,
+      }),
     })
       .then((r) => r.json())
       .then((res) => {
@@ -75,17 +115,17 @@ export default function AdminDoctors() {
           setShowAddModal(false);
           setName('');
           setLicense('');
-          fetchDoctors();
+          fetchDoctors({ page: 1 });
         }
       });
   };
 
   return (
     <Layout activePage="admin-doctors">
-      <div className="page-header">
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h1 className="page-title">Doctor Management & Credentialing</h1>
-          <p className="page-subtitle">BMDC license verification, consultation pricing, and hospital department assignments</p>
+          <p className="page-subtitle">Promote unclaimed directory specialists to Verified Partners, manage BMDC licenses, and set fees</p>
         </div>
         <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
           + Onboard New Doctor
@@ -93,11 +133,53 @@ export default function AdminDoctors() {
       </div>
 
       {statusMsg && (
-        <div className="alert alert-success" style={{ marginBottom: '20px' }}>
-          {statusMsg}
-          <button style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer' }} onClick={() => setStatusMsg('')}>✕</button>
+        <div className="alert alert-success" style={{ marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>{statusMsg}</span>
+          <button style={{ background: 'none', border: 'none', cursor: 'pointer' }} onClick={() => setStatusMsg('')}>✕</button>
         </div>
       )}
+
+      {/* Tier Filter & Search */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {[
+            { key: 'all', label: `All (${pagination.verified_count + pagination.directory_count})` },
+            { key: 'verified_partner', label: `✓ Verified (${pagination.verified_count})` },
+            { key: 'directory_unclaimed', label: `Unclaimed Directory (${pagination.directory_count})` },
+          ].map((tItem) => (
+            <button
+              key={tItem.key}
+              type="button"
+              className={`btn-tab ${tier === tItem.key ? 'active' : ''}`}
+              onClick={() => {
+                setTier(tItem.key);
+                setPage(1);
+                fetchDoctors({ page: 1, tier: tItem.key, search });
+              }}
+            >
+              {tItem.label}
+            </button>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setPage(1);
+            fetchDoctors({ page: 1, tier, search });
+          }}
+          style={{ display: 'flex', gap: '8px' }}
+        >
+          <input
+            type="text"
+            className="form-control"
+            placeholder="Search name, specialty, hospital..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <button type="submit" className="btn btn-primary">Search</button>
+        </form>
+      </div>
 
       <div className="card">
         <div className="card-body" style={{ padding: 0 }}>
@@ -110,7 +192,7 @@ export default function AdminDoctors() {
               <thead>
                 <tr>
                   <th>Doctor Name</th>
-                  <th>Specialization & Dept</th>
+                  <th>Specialization & Tier</th>
                   <th>Hospital Affiliation</th>
                   <th>BMDC License</th>
                   <th>Fee (BDT)</th>
@@ -123,10 +205,15 @@ export default function AdminDoctors() {
                   <tr key={d.id}>
                     <td>
                       <strong>{d.doctor_name}</strong>
-                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{d.contact || 'No phone'}</div>
+                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{d.contact || d.city || '—'}</div>
                     </td>
                     <td>
                       <span className="badge badge-dept">{d.specialization}</span>
+                      <div style={{ marginTop: '4px' }}>
+                        <span className={`badge ${d.verification_tier === 'verified_partner' ? 'badge-low' : 'badge-medium'}`} style={{ fontSize: '11px' }}>
+                          {d.verification_tier === 'verified_partner' ? '✓ Verified Partner' : 'Directory Unclaimed'}
+                        </span>
+                      </div>
                     </td>
                     <td>{d.hospital}</td>
                     <td>
@@ -139,12 +226,22 @@ export default function AdminDoctors() {
                       </span>
                     </td>
                     <td>
-                      <button
-                        className={`btn btn-sm ${d.is_active ? 'btn-outline' : 'btn-primary'}`}
-                        onClick={() => handleToggleActive(d)}
-                      >
-                        {d.is_active ? 'Deactivate' : 'Activate'}
-                      </button>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {d.verification_tier !== 'verified_partner' && (
+                          <button
+                            className="btn btn-sm btn-primary"
+                            onClick={() => handleVerifyDoctor(d)}
+                          >
+                            Verify & Onboard
+                          </button>
+                        )}
+                        <button
+                          className={`btn btn-sm ${d.is_active ? 'btn-outline' : 'btn-primary'}`}
+                          onClick={() => handleToggleActive(d)}
+                        >
+                          {d.is_active ? 'Deactivate' : 'Activate'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -153,6 +250,38 @@ export default function AdminDoctors() {
           )}
         </div>
       </div>
+
+      {pagination.total_pages > 1 && (
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', marginTop: '20px' }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={page <= 1}
+            onClick={() => {
+              const prevP = page - 1;
+              setPage(prevP);
+              fetchDoctors({ page: prevP, tier, search });
+            }}
+          >
+            ← Prev
+          </button>
+          <span style={{ fontSize: '13px', color: 'var(--ink-muted)' }}>
+            Page <strong>{page}</strong> of <strong>{pagination.total_pages}</strong> ({pagination.total} doctors)
+          </span>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={page >= pagination.total_pages}
+            onClick={() => {
+              const nextP = page + 1;
+              setPage(nextP);
+              fetchDoctors({ page: nextP, tier, search });
+            }}
+          >
+            Next →
+          </button>
+        </div>
+      )}
 
       {/* Onboard Doctor Modal */}
       {showAddModal && (
