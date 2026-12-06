@@ -60,3 +60,8 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Local AI agent instructions and tooling
+AGENTS.md
+.agents/
+
