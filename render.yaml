@@ -9,7 +9,7 @@ services:
   - type: web
     name: medisa-ai
     runtime: docker
-    dockerfilePath: ./Dockerfile.ai
+    dockerfilePath: ./docker/Dockerfile.ai
     dockerContext: .
     plan: free
     region: oregon
@@ -30,7 +30,7 @@ services:
   - type: web
     name: medisa-backend
     runtime: docker
-    dockerfilePath: ./Dockerfile.django
+    dockerfilePath: ./docker/Dockerfile.django
     dockerContext: .
     plan: free
     region: oregon
