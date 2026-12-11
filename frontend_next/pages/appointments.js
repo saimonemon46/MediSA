@@ -206,6 +206,14 @@ export default function Appointments() {
     return true;
   });
 
+  const upcomingCount = appointments.filter((a) => ['pending', 'confirmed', 'rescheduled'].includes(a.status)).length;
+  const completedCount = appointments.filter((a) => a.status === 'completed').length;
+  const pendingPayList = appointments.filter(
+    (a) => ['pending', 'confirmed', 'rescheduled'].includes(a.status) && a.payment_status !== 'paid' && a.can_pay
+  );
+  const pendingPayTotal = pendingPayList.reduce((acc, a) => acc + parseFloat(a.fee_amount || 0), 0);
+  const refundedTotal = appointments.reduce((acc, a) => acc + parseFloat(a.refund_amount || 0), 0);
+
   const renderPaymentBadge = (a) => {
     if (a.payment_status === 'paid') {
       return (
@@ -215,7 +223,11 @@ export default function Appointments() {
       );
     }
     if (a.payment_status === 'refunded') {
-      return <span className="badge" style={{ background: 'rgba(59,130,246,0.12)', color: '#2563eb' }}>100% Refunded (৳{a.refund_amount})</span>;
+      return (
+        <span className="badge" style={{ background: 'rgba(59,130,246,0.12)', color: '#2563eb' }}>
+          100% Refunded (৳{a.refund_amount})
+        </span>
+      );
     }
     if (a.payment_status === 'partial_refund') {
       return <span className="badge badge-medium">50% Refunded (৳{a.refund_amount})</span>;
@@ -223,29 +235,50 @@ export default function Appointments() {
     if (a.status === 'cancelled') {
       return <span className="badge">Unpaid · Cancelled</span>;
     }
+    if (a.doctor_verification_tier === 'directory_unclaimed' && a.status === 'pending') {
+      return (
+        <span className="badge badge-teal">
+          Awaiting Clinic Confirmation · ৳0 Due Yet
+        </span>
+      );
+    }
     return <span className="badge badge-medium">Unpaid · ৳{a.fee_amount || a.consultation_fee}</span>;
-  };
-
-  const renderStatusBadge = (status) => {
-    const cls =
-      status === 'confirmed' || status === 'completed'
-        ? 'badge-low'
-        : status === 'cancelled' || status === 'no_show'
-          ? 'badge-high'
-          : 'badge-medium';
-    return <span className={`badge ${cls}`}>{status.replace('_', ' ')}</span>;
   };
 
   return (
     <Layout activePage="appointments">
       <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h1>Doctor Consultations & Appointments</h1>
-          <p>Schedule visits, settle fees, reschedule open slots, or review refunds & SOAP notes</p>
+          <h1>Doctor Consultations &amp; Appointments</h1>
+          <p>Schedule visits, settle fees, reschedule open slots, or review refunds &amp; SOAP notes</p>
         </div>
         <Link href="/doctors" className="btn-primary">
           + Book New Appointment
         </Link>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="stats-grid">
+        <div className="stat-card">
+          <div className="stat-label">UPCOMING VISITS</div>
+          <div className="stat-value text-teal">{upcomingCount}</div>
+          <div className="stat-desc">Pending, confirmed, or rescheduled</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">OPEN FEE PAYMENTS</div>
+          <div className="stat-value text-amber">{pendingPayList.length}</div>
+          <div className="stat-desc">৳{pendingPayTotal.toLocaleString()} BDT ready to settle</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">COMPLETED VISITS</div>
+          <div className="stat-value text-green">{completedCount}</div>
+          <div className="stat-desc">Concluded consultations</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">TOTAL REFUNDED</div>
+          <div className="stat-value" style={{ color: '#2563eb' }}>৳{refundedTotal.toLocaleString()}</div>
+          <div className="stat-desc">Returned via tiered refund policy</div>
+        </div>
       </div>
 
       {banner.text && (
@@ -259,8 +292,8 @@ export default function Appointments() {
       <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', flexWrap: 'wrap' }}>
         {[
           { key: 'all', label: `All (${appointments.length})` },
-          { key: 'upcoming', label: `Upcoming (${appointments.filter((a) => ['pending', 'confirmed', 'rescheduled'].includes(a.status)).length})` },
-          { key: 'completed', label: `Completed (${appointments.filter((a) => a.status === 'completed').length})` },
+          { key: 'upcoming', label: `Upcoming (${upcomingCount})` },
+          { key: 'completed', label: `Completed (${completedCount})` },
           { key: 'cancelled', label: `Cancelled (${appointments.filter((a) => ['cancelled', 'no_show'].includes(a.status)).length})` },
         ].map((tab) => (
           <button
@@ -288,9 +321,9 @@ export default function Appointments() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>Date & Slot</th>
-                <th>Doctor & Chamber</th>
-                <th>Fee & Payment</th>
+                <th>Date &amp; Slot</th>
+                <th>Doctor &amp; Chamber</th>
+                <th>Fee &amp; Payment</th>
                 <th>Status</th>
                 <th>Notes / Outcome</th>
                 <th>Actions</th>
@@ -314,10 +347,24 @@ export default function Appointments() {
                     )}
                   </td>
                   <td>
-                    <strong>{a.doctor_name}</strong>
+                    <Link href={`/doctors/${a.doctor_id}`} style={{ color: 'var(--teal)', textDecoration: 'none' }}>
+                      <strong>{a.doctor_name}</strong>
+                    </Link>
                     <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{a.specialization}</div>
                     <div style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
                       {a.hospital} {a.location ? `(${a.location})` : ''}
+                    </div>
+                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {a.family_member_name && (
+                        <span className="badge badge-teal" style={{ fontSize: '10.5px' }}>
+                          For: {a.family_member_name}
+                        </span>
+                      )}
+                      {a.triage_report_condition && (
+                        <span className="badge badge-amber" style={{ fontSize: '10.5px' }}>
+                          Triage: {a.triage_report_condition}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td>
@@ -329,7 +376,7 @@ export default function Appointments() {
                     )}
                   </td>
                   <td>
-                    {renderStatusBadge(a.status)}
+                    <span className={`status-pill status-${a.status}`}>{a.status.replace('_', ' ')}</span>
                     {a.status === 'cancelled' && a.cancelled_by && (
                       <div style={{ fontSize: '11px', color: 'var(--ink-muted)', marginTop: '4px' }}>
                         by {a.cancelled_by}
@@ -532,7 +579,7 @@ export default function Appointments() {
                   </>
                 ) : (
                   <div className="form-group">
-                    <label>New Date & Time</label>
+                    <label>New Date &amp; Time</label>
                     <input
                       type="datetime-local"
                       value={reschedSlot}
@@ -570,7 +617,7 @@ export default function Appointments() {
         <div className="modal-backdrop show" onClick={() => setCancelTarget(null)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Cancel Appointment & Refund Preview</h3>
+              <h3>Cancel Appointment &amp; Refund Preview</h3>
               <button className="modal-close" onClick={() => setCancelTarget(null)}>✕</button>
             </div>
             <form onSubmit={handleCancelSubmit}>
@@ -626,7 +673,7 @@ export default function Appointments() {
         <div className="modal-backdrop show" onClick={() => setHistoryTarget(null)}>
           <div className="modal-box" style={{ maxWidth: '580px' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Appointment #{historyTarget.id} History & Clinical Notes</h3>
+              <h3>Appointment #{historyTarget.id} History &amp; Clinical Notes</h3>
               <button className="modal-close" onClick={() => setHistoryTarget(null)}>✕</button>
             </div>
             <div className="modal-body">
@@ -666,7 +713,10 @@ export default function Appointments() {
                 )}
               </div>
             </div>
-            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
+              <button type="button" className="btn-ghost" onClick={() => window.print()}>
+                🖨 Print Visit Summary
+              </button>
               <button type="button" className="btn-primary" onClick={() => setHistoryTarget(null)}>Close</button>
             </div>
           </div>

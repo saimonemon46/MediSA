@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, getAiBase, getActiveProfile, getAuthHeaders } from '../lib/api';
+import { getUser, getDjangoBase, getAiBase, getActiveProfile, getAuthHeaders, fmtDate } from '../lib/api';
 
 const PAYMENT_METHODS = ['bKash', 'Nagad', 'Card', 'SSLCommerz'];
 const TIME_WINDOWS = [
@@ -17,10 +18,20 @@ export default function Doctors() {
   const [searchSpec, setSearchSpec] = useState('');
   const [searchLoc, setSearchLoc] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState('recommended');
   const [tierFilter, setTierFilter] = useState('all'); // 'all' | 'verified_partner' | 'directory_unclaimed'
   const [page, setPage] = useState(1);
-  const [pagination, setPagination] = useState({ total: 0, total_pages: 1, verified_count: 0, directory_count: 0 });
+  const [pagination, setPagination] = useState({
+    total: 0,
+    total_pages: 1,
+    verified_count: 0,
+    claimed_count: 0,
+    directory_count: 0,
+  });
+  const [topCities, setTopCities] = useState([]);
+  const [topSpecialties, setTopSpecialties] = useState([]);
   const [contextBanner, setContextBanner] = useState('');
+  const [recentReports, setRecentReports] = useState([]);
 
   // Booking Modal State
   const [selectedDoctor, setSelectedDoctor] = useState(null);
@@ -33,10 +44,25 @@ export default function Doctors() {
   const [consultationType, setConsultationType] = useState('in_person');
   const [payNow, setPayNow] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('bKash');
+  const [triageReportId, setTriageReportId] = useState('');
   const [bookingNotes, setBookingNotes] = useState('');
   const [bookingStatus, setBookingStatus] = useState({ loading: false, success: false, error: '', receipt: null });
 
   const todayIso = () => new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    const u = getUser();
+    if (u) {
+      fetch(`${getDjangoBase()}/reports?user_id=${u.id}`, { headers: getAuthHeaders() })
+        .then((r) => r.json())
+        .then((res) => {
+          if (res?.success && Array.isArray(res.reports)) {
+            setRecentReports(res.reports.slice(0, 10));
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
 
   const loadDbDoctors = async (opts = {}) => {
     const targetPage = opts.page ?? page;
@@ -44,6 +70,7 @@ export default function Doctors() {
     const targetSpec = opts.spec ?? searchSpec;
     const targetLoc = opts.loc ?? searchLoc;
     const targetQuery = opts.q ?? searchQuery;
+    const targetSort = opts.sort ?? sortBy;
 
     setLoading(true);
     try {
@@ -51,6 +78,7 @@ export default function Doctors() {
         page: String(targetPage),
         page_size: '24',
         tier: targetTier,
+        sort: targetSort,
       });
       if (targetSpec) params.set('specialization', targetSpec);
       if (targetLoc) params.set('city', targetLoc);
@@ -59,13 +87,16 @@ export default function Doctors() {
       const res = await fetch(`${getDjangoBase()}/doctors?${params.toString()}`, { headers: getAuthHeaders() });
       const data = await res.json();
       if (data.success && Array.isArray(data.doctors)) {
-        setDoctors(data.doctors);
+        setDoctors(data.doctors.map((d) => ({ ...d, source: 'db' })));
         setPagination({
           total: data.total || data.doctors.length,
           total_pages: data.total_pages || 1,
           verified_count: data.verified_count || 0,
+          claimed_count: data.claimed_count || 0,
           directory_count: data.directory_count || 0,
         });
+        if (Array.isArray(data.top_cities)) setTopCities(data.top_cities);
+        if (Array.isArray(data.top_specialties)) setTopSpecialties(data.top_specialties);
       } else {
         setDoctors([]);
       }
@@ -85,50 +116,53 @@ export default function Doctors() {
       if (cond) aiUrl += `&possible_condition=${encodeURIComponent(cond)}`;
       if (symp) aiUrl += `&symptom=${encodeURIComponent(symp)}`;
 
-      const [aiRes, dbRes] = await Promise.all([
+      const [aiRes, metaRes] = await Promise.all([
         fetch(aiUrl).then((r) => r.json()).catch(() => null),
-        fetch(`${getDjangoBase()}/doctors?tier=verified_partner&page_size=50`, { headers: getAuthHeaders() })
+        fetch(`${getDjangoBase()}/doctors?page_size=1`, { headers: getAuthHeaders() })
           .then((r) => r.json())
           .catch(() => null),
       ]);
 
-      const verifiedMap = {};
-      if (dbRes?.success && Array.isArray(dbRes.doctors)) {
-        dbRes.doctors.forEach((doc) => {
-          verifiedMap[doc.doctor_name.toLowerCase()] = doc;
-        });
+      if (metaRes?.success) {
         setPagination((prev) => ({
           ...prev,
-          verified_count: dbRes.verified_count || prev.verified_count,
-          directory_count: dbRes.directory_count || prev.directory_count,
+          verified_count: metaRes.verified_count || prev.verified_count,
+          claimed_count: metaRes.claimed_count || prev.claimed_count,
+          directory_count: metaRes.directory_count || prev.directory_count,
         }));
+        if (Array.isArray(metaRes.top_cities)) setTopCities(metaRes.top_cities);
+        if (Array.isArray(metaRes.top_specialties)) setTopSpecialties(metaRes.top_specialties);
       }
 
       if (aiRes && Array.isArray(aiRes.doctors) && aiRes.doctors.length > 0) {
-        const hydrated = aiRes.doctors.map((d) => {
-          const matched = verifiedMap[(d.doctor_name || '').toLowerCase()];
-          if (matched) {
-            return {
-              ...d,
-              ...matched,
-              match_score: d.match_score,
-              match_reason: d.match_reason,
-              focus_areas: d.focus_areas || matched.focus_areas,
-            };
-          }
-          return {
-            ...d,
-            verification_tier: d.verification_tier || 'directory_unclaimed',
-          };
-        });
-        hydrated.sort((a, b) => {
-          const aTier = a.verification_tier === 'verified_partner' ? 0 : 1;
-          const bTier = b.verification_tier === 'verified_partner' ? 0 : 1;
+        // Resolve FastAPI FRAG/CSV doctors to real Django Doctor records (real DB PK + fee + profile link)
+        const resolveRes = await fetch(`${getDjangoBase()}/doctors/resolve`, {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ doctors: aiRes.doctors }),
+        })
+          .then((r) => r.json())
+          .catch(() => null);
+
+        const resolvedList =
+          resolveRes?.success && Array.isArray(resolveRes.doctors) && resolveRes.doctors.length > 0
+            ? resolveRes.doctors
+            : aiRes.doctors.map((d) => ({
+                ...d,
+                verification_tier: d.verification_tier || 'directory_unclaimed',
+                source: d.source || 'csv',
+              }));
+
+        resolvedList.sort((a, b) => {
+          const tierOrder = { verified_partner: 0, claimed: 1, directory_unclaimed: 2 };
+          const aTier = tierOrder[a.verification_tier] ?? 2;
+          const bTier = tierOrder[b.verification_tier] ?? 2;
           if (aTier !== bTier) return aTier - bTier;
           return (b.match_score || 0) - (a.match_score || 0);
         });
-        setDoctors(hydrated);
-        setPagination((prev) => ({ ...prev, total: hydrated.length, total_pages: 1 }));
+
+        setDoctors(resolvedList);
+        setPagination((prev) => ({ ...prev, total: resolvedList.length, total_pages: 1 }));
         setLoading(false);
         return;
       }
@@ -190,7 +224,9 @@ export default function Doctors() {
   };
 
   const openBookingModal = (doc) => {
-    const numericId = doc.id && /^\d+$/.test(String(doc.id)) ? Number(doc.id) : null;
+    // CRITICAL: Never treat raw FRAG/CSV row IDs (source === 'csv') as Django DB PKs!
+    const isDbDoc = doc.source !== 'csv' && doc.id && /^\d+$/.test(String(doc.id));
+    const numericId = isDbDoc ? Number(doc.id) : null;
     const isUnclaimed = doc.verification_tier === 'directory_unclaimed';
     const initialDate = todayIso();
 
@@ -202,11 +238,12 @@ export default function Doctors() {
     setConsultationType('in_person');
     setPayNow(false);
     setPaymentMethod('bKash');
+    setTriageReportId('');
     setBookingNotes('');
     setSlotInfo(null);
     setBookingStatus({ loading: false, success: false, error: '', receipt: null });
 
-    if (numericId && !isUnclaimed) {
+    if (numericId && (!isUnclaimed || doc.has_structured_schedule)) {
       fetchSlotsForDoctor(numericId, initialDate, true);
     } else {
       setSlotInfo({ has_structured_schedule: false, slots: [], next_available_dates: [] });
@@ -215,7 +252,7 @@ export default function Doctors() {
 
   const handleDateChange = (newDateStr) => {
     setSelectedDateOnly(newDateStr);
-    if (selectedDoctor?.verification_tier === 'directory_unclaimed') {
+    if (selectedDoctor?.verification_tier === 'directory_unclaimed' && !slotInfo?.has_structured_schedule) {
       setBookingDate(`${newDateStr}T${preferredWindow.time}`);
       return;
     }
@@ -229,19 +266,26 @@ export default function Doctors() {
     e.preventDefault();
     setPage(1);
     setContextBanner('');
-    loadDbDoctors({ page: 1, tier: tierFilter, spec: searchSpec, loc: searchLoc, q: searchQuery });
+    loadDbDoctors({ page: 1, tier: tierFilter, spec: searchSpec, loc: searchLoc, q: searchQuery, sort: sortBy });
   };
 
   const handleTierSwitch = (nextTier) => {
     setTierFilter(nextTier);
     setPage(1);
     setContextBanner('');
-    loadDbDoctors({ page: 1, tier: nextTier, spec: searchSpec, loc: searchLoc, q: searchQuery });
+    loadDbDoctors({ page: 1, tier: nextTier, spec: searchSpec, loc: searchLoc, q: searchQuery, sort: sortBy });
+  };
+
+  const handleSortChange = (nextSort) => {
+    setSortBy(nextSort);
+    setPage(1);
+    setContextBanner('');
+    loadDbDoctors({ page: 1, tier: tierFilter, spec: searchSpec, loc: searchLoc, q: searchQuery, sort: nextSort });
   };
 
   const handlePageChange = (nextPage) => {
     setPage(nextPage);
-    loadDbDoctors({ page: nextPage, tier: tierFilter, spec: searchSpec, loc: searchLoc, q: searchQuery });
+    loadDbDoctors({ page: nextPage, tier: tierFilter, spec: searchSpec, loc: searchLoc, q: searchQuery, sort: sortBy });
   };
 
   const handleBookSubmit = async (e) => {
@@ -265,7 +309,8 @@ export default function Doctors() {
         body: JSON.stringify({
           user_id: u.id,
           family_member_id: activePid !== 'self' ? parseInt(activePid, 10) : null,
-          doctor_id: useDbDoctor ? effectiveDoctorId : (selectedDoctor.id || selectedDoctor.doctor_id),
+          triage_report_id: triageReportId ? parseInt(triageReportId, 10) : null,
+          doctor_id: resolvePayloadDoctorId(useDbDoctor, effectiveDoctorId, selectedDoctor),
           doctor_source: useDbDoctor ? 'db' : (selectedDoctor.source || 'csv'),
           doctor_name: selectedDoctor.doctor_name,
           specialization: selectedDoctor.specialization,
@@ -299,11 +344,17 @@ export default function Doctors() {
     }
   };
 
+  const totalSpecialistsCount =
+    (pagination.verified_count || 0) + (pagination.claimed_count || 0) + (pagination.directory_count || 0) ||
+    pagination.total;
+
   return (
     <Layout activePage="doctors">
       <div className="page-header">
-        <h1>Doctor & Specialist Directory</h1>
-        <p>Verified MediSA partners offer instant chamber slots; directory listings support pending slot requests with zero upfront payment</p>
+        <div>
+          <h1>Doctor &amp; Specialist Directory</h1>
+          <p>Browse 6,200+ Bangladeshi specialist profiles — view full chambers, fees, focus areas, and book slots online</p>
+        </div>
       </div>
 
       {contextBanner && (
@@ -312,27 +363,46 @@ export default function Doctors() {
         </div>
       )}
 
-      {/* Tier Switch Tabs */}
-      <div style={{ display: 'flex', gap: '10px', marginBottom: '16px', flexWrap: 'wrap' }}>
-        {[
-          { key: 'all', label: `All Specialists (${pagination.verified_count + pagination.directory_count || pagination.total})` },
-          { key: 'verified_partner', label: `✓ Verified Instant Booking (${pagination.verified_count})` },
-          { key: 'directory_unclaimed', label: `Directory Unclaimed (${pagination.directory_count})` },
-        ].map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            className={tierFilter === tab.key ? 'btn-primary' : 'btn-ghost'}
-            style={{ padding: '8px 14px', fontSize: '13px', border: '1px solid var(--border)' }}
-            onClick={() => handleTierSwitch(tab.key)}
+      {/* Tier Switch Tabs & Sort */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          {[
+            { key: 'all', label: `All Specialists (${totalSpecialistsCount})` },
+            { key: 'verified_partner', label: `✓ Verified Instant Booking (${pagination.verified_count})` },
+            { key: 'directory_unclaimed', label: `National Directory (${pagination.directory_count})` },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              className={tierFilter === tab.key ? 'btn-primary' : 'btn-ghost'}
+              style={{ padding: '8px 14px', fontSize: '13px', border: '1px solid var(--border)' }}
+              onClick={() => handleTierSwitch(tab.key)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <label htmlFor="sort_select" style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--ink-muted)' }}>
+            Sort by:
+          </label>
+          <select
+            id="sort_select"
+            value={sortBy}
+            onChange={(e) => handleSortChange(e.target.value)}
+            style={{ padding: '7px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: '#fff', fontSize: '13px' }}
           >
-            {tab.label}
-          </button>
-        ))}
+            <option value="recommended">Recommended</option>
+            <option value="experience">Most Experienced</option>
+            <option value="fee_asc">Fee: Low to High</option>
+            <option value="fee_desc">Fee: High to Low</option>
+          </select>
+        </div>
       </div>
 
       {/* Filter bar */}
-      <form onSubmit={handleSearch} className="card mb-24" style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+      <form onSubmit={handleSearch} className="card mb-16" style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
         <input
           type="text"
           placeholder="Doctor name, hospital, or focus area..."
@@ -366,13 +436,66 @@ export default function Doctors() {
               setSearchLoc('');
               setSearchQuery('');
               setPage(1);
-              loadDbDoctors({ page: 1, tier: tierFilter, spec: '', loc: '', q: '' });
+              setContextBanner('');
+              loadDbDoctors({ page: 1, tier: tierFilter, spec: '', loc: '', q: '', sort: sortBy });
             }}
           >
             Clear
           </button>
         )}
       </form>
+
+      {/* Quick City & Specialty Chips */}
+      {(topCities.length > 0 || topSpecialties.length > 0) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '20px' }}>
+          {topCities.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--ink-muted)' }}>CITIES:</span>
+              {topCities.slice(0, 6).map((c) => {
+                const active = searchLoc.toLowerCase() === c.name.toLowerCase();
+                return (
+                  <button
+                    key={c.name}
+                    type="button"
+                    className={`focus-chip ${active ? 'focus-chip-active' : ''}`}
+                    onClick={() => {
+                      const nextLoc = active ? '' : c.name;
+                      setSearchLoc(nextLoc);
+                      setPage(1);
+                      loadDbDoctors({ page: 1, tier: tierFilter, spec: searchSpec, loc: nextLoc, q: searchQuery, sort: sortBy });
+                    }}
+                  >
+                    {c.name} ({c.count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {topSpecialties.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--ink-muted)' }}>SPECIALTIES:</span>
+              {topSpecialties.slice(0, 8).map((s) => {
+                const active = searchSpec.toLowerCase() === s.name.toLowerCase();
+                return (
+                  <button
+                    key={s.name}
+                    type="button"
+                    className={`focus-chip ${active ? 'focus-chip-active' : ''}`}
+                    onClick={() => {
+                      const nextSpec = active ? '' : s.name;
+                      setSearchSpec(nextSpec);
+                      setPage(1);
+                      loadDbDoctors({ page: 1, tier: tierFilter, spec: nextSpec, loc: searchLoc, q: searchQuery, sort: sortBy });
+                    }}
+                  >
+                    {s.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Doctors Grid */}
       {loading ? (
@@ -386,21 +509,35 @@ export default function Doctors() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '20px' }}>
             {doctors.map((d, idx) => {
               const isVerified = d.verification_tier === 'verified_partner';
-              const displayFee = d.consultation_fee || '500.00';
+              const isClaimed = d.verification_tier === 'claimed';
+              const isInstant = isVerified || isClaimed;
+              const hasProfileId = d.id && d.source !== 'csv';
+              const displayFee = d.consultation_fee || '800.00';
+              const focusList = Array.isArray(d.focus_areas_list)
+                ? d.focus_areas_list.slice(0, 3)
+                : (d.focus_areas || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 3);
 
               return (
                 <div key={d.id || d.doctor_id || `doc-${idx}`} className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px', gap: '8px' }}>
-                    <h3 style={{ fontSize: '17px', margin: 0, fontWeight: 600 }}>{d.doctor_name}</h3>
+                    <h3 style={{ fontSize: '17px', margin: 0, fontWeight: 600 }}>
+                      {hasProfileId ? (
+                        <Link href={`/doctors/${d.id}`} style={{ color: 'var(--ink)', textDecoration: 'none' }}>
+                          {d.doctor_name}
+                        </Link>
+                      ) : (
+                        d.doctor_name
+                      )}
+                    </h3>
                     <span className="badge badge-low" style={{ background: 'var(--teal-light)', color: 'var(--teal)', whiteSpace: 'nowrap' }}>
                       {d.specialization}
                     </span>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
-                    {isVerified ? (
+                    {isInstant ? (
                       <span className="badge badge-low" style={{ fontSize: '11px' }}>
-                        ✓ Verified · Instant Slot
+                        {isVerified ? '✓ Verified · Instant Slot' : '✓ Claimed · Instant Slot'}
                       </span>
                     ) : (
                       <span className="badge badge-medium" style={{ fontSize: '11px' }}>
@@ -428,11 +565,9 @@ export default function Doctors() {
                     🕒 {d.availability || 'Schedule by request'}
                   </div>
 
-                  {isVerified && (
-                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--teal)', marginBottom: '6px' }}>
-                      💳 Consultation Fee: ৳{Number(displayFee).toLocaleString()} BDT
-                    </div>
-                  )}
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: isInstant ? 'var(--teal)' : 'var(--ink)', marginBottom: '6px' }}>
+                    💳 {isInstant ? 'Consultation Fee' : 'Est. Chamber Fee'}: ৳{Number(displayFee).toLocaleString()} BDT
+                  </div>
 
                   {(d.experience || d.experience_years > 0) && (
                     <div style={{ fontSize: '13px', color: 'var(--ink-muted)', marginBottom: '8px' }}>
@@ -446,19 +581,32 @@ export default function Doctors() {
                     </div>
                   )}
 
-                  {d.focus_areas && (
-                    <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginBottom: '12px', lineClamp: 2, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                      🔬 <em>Focus: {d.focus_areas}</em>
+                  {focusList.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginBottom: '12px' }}>
+                      {focusList.map((fItem, fi) => (
+                        <span key={fi} className="focus-chip">
+                          {fItem}
+                        </span>
+                      ))}
                     </div>
                   )}
 
-                  <div style={{ marginTop: 'auto', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
+                  <div style={{ marginTop: 'auto', paddingTop: '12px', borderTop: '1px solid var(--border)', display: 'flex', gap: '8px' }}>
+                    {hasProfileId && (
+                      <Link
+                        href={`/doctors/${d.id}`}
+                        className="btn-ghost"
+                        style={{ flex: 1, padding: '9px 10px', fontSize: '13px', textAlign: 'center', border: '1px solid var(--border)', textDecoration: 'none' }}
+                      >
+                        View Profile
+                      </Link>
+                    )}
                     <button
                       onClick={() => openBookingModal(d)}
-                      className={isVerified ? 'btn-primary' : 'btn-ghost'}
-                      style={{ width: '100%', padding: '10px', fontSize: '14px', border: '1px solid var(--border)' }}
+                      className={isInstant ? 'btn-primary' : 'btn-ghost'}
+                      style={{ flex: 1.25, padding: '9px 10px', fontSize: '13px', border: '1px solid var(--border)' }}
                     >
-                      {isVerified ? `Book Instant Slot · ৳${Number(displayFee).toLocaleString()}` : 'Request Appointment Slot'}
+                      {isInstant ? `Book Instant Slot` : 'Request Slot'}
                     </button>
                   </div>
                 </div>
@@ -539,11 +687,7 @@ export default function Doctors() {
                   <div style={{ background: 'var(--teal-light)', padding: '12px 16px', borderRadius: '8px', marginBottom: '16px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                       <strong>{selectedDoctor.doctor_name} ({selectedDoctor.specialization})</strong>
-                      {selectedDoctor.verification_tier === 'verified_partner' ? (
-                        <span className="badge badge-low">৳{Number(selectedDoctor.consultation_fee || 500).toLocaleString()} BDT</span>
-                      ) : (
-                        <span className="badge badge-medium">Unclaimed Directory</span>
-                      )}
+                      <span className="badge badge-low">৳{Number(selectedDoctor.consultation_fee || 800).toLocaleString()} BDT</span>
                     </div>
                     <span style={{ fontSize: '13px', color: 'var(--ink-muted)' }}>
                       📍 {selectedDoctor.chamber || selectedDoctor.hospital || 'Private Chamber'} {selectedDoctor.city || selectedDoctor.location ? `· ${selectedDoctor.city || selectedDoctor.location}` : ''}
@@ -554,10 +698,10 @@ export default function Doctors() {
                     <div className="form-error show mb-16">{bookingStatus.error}</div>
                   )}
 
-                  {selectedDoctor.verification_tier === 'directory_unclaimed' ? (
+                  {selectedDoctor.verification_tier === 'directory_unclaimed' && !slotInfo?.has_structured_schedule ? (
                     <>
                       <div className="alert alert-info mb-16" style={{ fontSize: '12px' }}>
-                        <strong>No Upfront Charge:</strong> This specialist is from the national directory and has not enabled instant slot sync yet. Your request will stay <em>Pending</em> until clinic confirmation.
+                        <strong>৳0 Due Today:</strong> This specialist is from the national directory. Your request remains <em>Pending</em> until clinic desk confirmation opens payment.
                       </div>
                       <div className="form-group">
                         <label>Preferred Date</label>
@@ -680,7 +824,7 @@ export default function Doctors() {
                         </>
                       ) : (
                         <div className="form-group">
-                          <label htmlFor="appt_date">Preferred Date & Time</label>
+                          <label htmlFor="appt_date">Preferred Date &amp; Time</label>
                           <input
                             type="datetime-local"
                             id="appt_date"
@@ -709,7 +853,7 @@ export default function Doctors() {
                             className={payNow ? 'btn-primary' : 'btn-ghost'}
                             style={{ flex: 1, padding: '8px', fontSize: '12px', border: '1px solid var(--border)' }}
                           >
-                            Pay Now · ৳{Number(selectedDoctor.consultation_fee || 500).toLocaleString()}
+                            Pay Now · ৳{Number(selectedDoctor.consultation_fee || 800).toLocaleString()}
                           </button>
                         </div>
                         {payNow && (
@@ -729,6 +873,25 @@ export default function Doctors() {
                         )}
                       </div>
                     </>
+                  )}
+
+                  {recentReports.length > 0 && (
+                    <div className="form-group">
+                      <label htmlFor="triage_attach">Attach AI Triage Report (Optional)</label>
+                      <select
+                        id="triage_attach"
+                        className="form-control"
+                        value={triageReportId}
+                        onChange={(e) => setTriageReportId(e.target.value)}
+                      >
+                        <option value="">-- No triage report attached --</option>
+                        {recentReports.map((r) => (
+                          <option key={r.id} value={String(r.id)}>
+                            {fmtDate(r.created_at)} · {r.possible_condition} ({String(r.urgency || '').toUpperCase()})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   )}
 
                   <div className="form-group">
@@ -754,7 +917,7 @@ export default function Doctors() {
                       : selectedDoctor.verification_tier === 'directory_unclaimed'
                         ? 'Submit Slot Request'
                         : payNow
-                          ? `Pay ৳${Number(selectedDoctor.consultation_fee || 500).toLocaleString()} & Confirm`
+                          ? `Pay ৳${Number(selectedDoctor.consultation_fee || 800).toLocaleString()} & Confirm`
                           : 'Confirm Booking'}
                   </button>
                 </div>
@@ -765,4 +928,8 @@ export default function Doctors() {
       )}
     </Layout>
   );
+}
+
+function resolvePayloadDoctorId(useDbDoctor, effectiveDoctorId, selectedDoctor) {
+  return useDbDoctor ? effectiveDoctorId : (selectedDoctor.id || selectedDoctor.doctor_id);
 }

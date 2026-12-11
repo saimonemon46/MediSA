@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import Layout from '../components/Layout';
 import { getUser, getDjangoBase, fmtDate, getAuthHeaders } from '../lib/api';
 
@@ -7,8 +8,10 @@ const PAYMENT_METHODS = ['bKash', 'Nagad', 'Card', 'SSLCommerz'];
 export default function InvoicesPage() {
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState('all');
   const [banner, setBanner] = useState('');
   const [payInvoice, setPayInvoice] = useState(null);
+  const [receiptInvoice, setReceiptInvoice] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState('bKash');
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState('');
@@ -74,13 +77,23 @@ export default function InvoicesPage() {
   const totalRefunded = invoices
     .reduce((sum, i) => sum + parseFloat(i.refund_amount || 0), 0);
 
+  const filteredInvoices = invoices.filter((inv) => {
+    if (filter === 'pending') return inv.status === 'pending';
+    if (filter === 'paid') return inv.status === 'paid';
+    if (filter === 'refunded') return ['refunded', 'partially_refunded', 'cancelled'].includes(inv.status);
+    return true;
+  });
+
   return (
     <Layout activePage="invoices">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Billing Statements & Invoices</h1>
-          <p className="page-subtitle">Consultation fees, AI triage plan billing, digital receipts, and cancellation refunds</p>
+          <h1 className="page-title">Billing Statements &amp; Invoices</h1>
+          <p className="page-subtitle">Consultation fees, AI triage plan billing, printable receipts, and cancellation refunds</p>
         </div>
+        <Link href="/appointments" className="btn btn-outline">
+          View Appointments
+        </Link>
       </div>
 
       {banner && (
@@ -113,29 +126,57 @@ export default function InvoicesPage() {
         </div>
       </div>
 
+      {/* Filter Tabs */}
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        {[
+          { key: 'all', label: `All (${invoices.length})` },
+          { key: 'pending', label: `Pending (${invoices.filter((i) => i.status === 'pending').length})` },
+          { key: 'paid', label: `Paid (${invoices.filter((i) => i.status === 'paid').length})` },
+          { key: 'refunded', label: `Refunded / Cancelled (${invoices.filter((i) => ['refunded', 'partially_refunded', 'cancelled'].includes(i.status)).length})` },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            className={`btn-tab ${filter === tab.key ? 'active' : ''}`}
+            onClick={() => setFilter(tab.key)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       <div className="card">
         {loading ? (
           <div className="empty-state">Loading billing records...</div>
-        ) : invoices.length === 0 ? (
-          <div className="empty-state">No invoices recorded yet.</div>
+        ) : filteredInvoices.length === 0 ? (
+          <div className="empty-state">No invoices match this filter.</div>
         ) : (
           <table className="data-table">
             <thead>
               <tr>
                 <th>Invoice ID</th>
                 <th>Patient</th>
-                <th>Service & Provider</th>
+                <th>Service &amp; Provider</th>
                 <th>Amount</th>
                 <th>Method / Txn Ref</th>
-                <th>Status & Refunds</th>
+                <th>Status &amp; Refunds</th>
                 <th>Date</th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody>
-              {invoices.map((inv) => (
+              {filteredInvoices.map((inv) => (
                 <tr key={inv.id}>
-                  <td><code>{inv.invoice_id}</code></td>
+                  <td>
+                    <code>{inv.invoice_id}</code>
+                    {inv.appointment_id && (
+                      <div style={{ fontSize: '11px', marginTop: '3px' }}>
+                        <Link href="/appointments" style={{ color: 'var(--teal)', textDecoration: 'none' }}>
+                          Appt #{inv.appointment_id}
+                        </Link>
+                      </div>
+                    )}
+                  </td>
                   <td><strong>{inv.patient_name}</strong></td>
                   <td>
                     <div>{inv.service_type}</div>
@@ -184,6 +225,14 @@ export default function InvoicesPage() {
                       >
                         Pay Now
                       </button>
+                    ) : ['paid', 'refunded', 'partially_refunded'].includes(inv.status) ? (
+                      <button
+                        className="btn-ghost"
+                        style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid var(--border)' }}
+                        onClick={() => setReceiptInvoice(inv)}
+                      >
+                        Receipt
+                      </button>
                     ) : (
                       <span style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>—</span>
                     )}
@@ -195,6 +244,7 @@ export default function InvoicesPage() {
         )}
       </div>
 
+      {/* Pay Invoice Modal */}
       {payInvoice && (
         <div className="modal-backdrop show" onClick={() => setPayInvoice(null)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
@@ -233,6 +283,53 @@ export default function InvoicesPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Digital Receipt Modal */}
+      {receiptInvoice && (
+        <div className="modal-backdrop show" onClick={() => setReceiptInvoice(null)}>
+          <div className="modal-box" style={{ maxWidth: '520px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>MediSA Official Digital Receipt</h3>
+              <button className="modal-close" onClick={() => setReceiptInvoice(null)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ border: '1px dashed var(--border)', borderRadius: '12px', padding: '18px', background: 'var(--cream)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                  <strong style={{ fontSize: '18px', fontFamily: 'var(--font-display)' }}>Medi<span style={{ color: 'var(--teal)' }}>SA</span> Healthcare</strong>
+                  <span className="status-pill status-confirmed">{receiptInvoice.status.replace('_', ' ').toUpperCase()}</span>
+                </div>
+                <div style={{ display: 'grid', gap: '8px', fontSize: '13px' }}>
+                  <div><strong>Invoice ID:</strong> <code>{receiptInvoice.invoice_id}</code></div>
+                  <div><strong>Issued Date:</strong> {fmtDate(receiptInvoice.created_at)}</div>
+                  <div><strong>Patient:</strong> {receiptInvoice.patient_name}</div>
+                  <div><strong>Provider / Physician:</strong> {receiptInvoice.doctor_name}</div>
+                  <div><strong>Service:</strong> {receiptInvoice.service_type}</div>
+                  <div><strong>Gross Amount:</strong> ৳{receiptInvoice.amount} {receiptInvoice.currency}</div>
+                  {receiptInvoice.payment_method && (
+                    <div><strong>Payment Gateway:</strong> {receiptInvoice.payment_method}</div>
+                  )}
+                  {receiptInvoice.transaction_ref && (
+                    <div><strong>Transaction Reference:</strong> <code>{receiptInvoice.transaction_ref}</code></div>
+                  )}
+                  {parseFloat(receiptInvoice.refund_amount || 0) > 0 && (
+                    <div style={{ color: '#2563eb' }}>
+                      <strong>Refund Issued:</strong> ৳{receiptInvoice.refund_amount} ({receiptInvoice.refund_reason || 'Cancellation Policy'})
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
+              <button type="button" className="btn-ghost" onClick={() => window.print()}>
+                🖨 Print Receipt
+              </button>
+              <button type="button" className="btn-primary" onClick={() => setReceiptInvoice(null)}>
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

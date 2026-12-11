@@ -17,11 +17,55 @@ export default function Register() {
     specialization: 'General Medicine',
     hospital: 'Dhaka Medical College Hospital',
   });
+
+  // Directory Doctor Claim Search
+  const [claimSearch, setClaimSearch] = useState('');
+  const [claimResults, setClaimResults] = useState([]);
+  const [claimSearching, setClaimSearching] = useState(false);
+  const [claimDoctor, setClaimDoctor] = useState(null);
+
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
+  };
+
+  const handleClaimSearch = async () => {
+    if (!claimSearch.trim()) return;
+    setClaimSearching(true);
+    try {
+      const res = await fetch(
+        `${getDjangoBase()}/doctors?tier=directory_unclaimed&search=${encodeURIComponent(claimSearch.trim())}&page_size=6`
+      );
+      const data = await res.json();
+      if (data.success && Array.isArray(data.doctors)) {
+        setClaimResults(data.doctors);
+      } else {
+        setClaimResults([]);
+      }
+    } catch {
+      setClaimResults([]);
+    } finally {
+      setClaimSearching(false);
+    }
+  };
+
+  const selectClaimDoctor = (doc) => {
+    setClaimDoctor(doc);
+    setClaimResults([]);
+    const cleanTokens = String(doc.doctor_name || '')
+      .replace(/\b(Prof\.?|Asst\.?|Assoc\.?|Dr\.?|Lt\.?|Col\.?|Brig\.?|Gen\.?|Maj\.?)\b/gi, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    setFormData((prev) => ({
+      ...prev,
+      first_name: prev.first_name || cleanTokens[0] || '',
+      last_name: prev.last_name || cleanTokens.slice(1).join(' ') || cleanTokens[0] || '',
+      specialization: doc.specialization || prev.specialization,
+      hospital: doc.hospital || prev.hospital,
+    }));
   };
 
   const handleSubmit = async (e) => {
@@ -41,7 +85,8 @@ export default function Register() {
     try {
       const payload = {
         ...formData,
-        role
+        role,
+        ...(role === 'doctor' && claimDoctor ? { claim_doctor_id: claimDoctor.id } : {}),
       };
       const res = await fetch(`${getDjangoBase()}/auth/register`, {
         method: 'POST',
@@ -83,7 +128,7 @@ export default function Register() {
       </nav>
 
       <div className="auth-page">
-        <div className="auth-card" style={{ maxWidth: '540px' }}>
+        <div className="auth-card" style={{ maxWidth: '580px' }}>
           <h2>Join MediSA Healthcare</h2>
           <p className="subtitle">Select your account type to get started</p>
 
@@ -110,6 +155,84 @@ export default function Register() {
           {error && <div className="form-error show">{error}</div>}
 
           <form onSubmit={handleSubmit}>
+            {role === 'doctor' && (
+              <div style={{ background: 'var(--cream)', border: '1px solid var(--border)', padding: '12px 14px', borderRadius: '10px', marginBottom: '16px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--teal)', marginBottom: '6px' }}>
+                  CLAIM EXISTING NATIONAL DIRECTORY PROFILE (OPTIONAL · 6,200+ DOCTORS)
+                </label>
+
+                {claimDoctor ? (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', background: 'var(--teal-light)', padding: '8px 12px', borderRadius: '8px', fontSize: '13px' }}>
+                    <div>
+                      <strong>Claiming: {claimDoctor.doctor_name}</strong> ({claimDoctor.specialization})<br />
+                      <small style={{ color: 'var(--ink-muted)' }}>{claimDoctor.hospital || claimDoctor.city}</small>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 10px', fontSize: '12px' }}
+                      onClick={() => setClaimDoctor(null)}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <input
+                        type="text"
+                        placeholder="Search your name in directory (e.g. Rahim, Taslima)..."
+                        value={claimSearch}
+                        onChange={(e) => setClaimSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleClaimSearch();
+                          }
+                        }}
+                        style={{ flex: 1, padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '13px' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        style={{ padding: '8px 12px', fontSize: '12px', border: '1px solid var(--border)' }}
+                        onClick={handleClaimSearch}
+                        disabled={claimSearching}
+                      >
+                        {claimSearching ? 'Searching...' : 'Find Profile'}
+                      </button>
+                    </div>
+
+                    {claimResults.length > 0 && (
+                      <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '180px', overflowY: 'auto' }}>
+                        {claimResults.map((doc) => (
+                          <button
+                            key={doc.id}
+                            type="button"
+                            onClick={() => selectClaimDoctor(doc)}
+                            style={{
+                              textAlign: 'left',
+                              padding: '8px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid var(--border)',
+                              background: '#fff',
+                              cursor: 'pointer',
+                              fontSize: '12.5px',
+                            }}
+                          >
+                            <strong>{doc.doctor_name}</strong> · <span style={{ color: 'var(--teal)' }}>{doc.specialization}</span>
+                            <div style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
+                              {doc.hospital || doc.city || 'Private Chamber'} · Est. Fee ৳{doc.consultation_fee}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="grid-2">
               <div className="form-group">
                 <label htmlFor="first_name">First name</label>
@@ -232,7 +355,13 @@ export default function Register() {
             </div>
 
             <button type="submit" className="btn-submit" disabled={loading}>
-              {loading ? 'Creating account...' : `Create ${role === 'doctor' ? 'Doctor' : 'Patient'} Account`}
+              {loading
+                ? 'Creating account...'
+                : role === 'doctor'
+                  ? claimDoctor
+                    ? 'Claim Profile & Create Doctor Account'
+                    : 'Create Doctor Account'
+                  : 'Create Patient Account'}
             </button>
           </form>
 
