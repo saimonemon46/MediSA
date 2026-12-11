@@ -39,20 +39,27 @@ from medisa_api.models import (
     User,
 )
 from medisa_api.views import (
+    admin_appointments_view,
     admin_doctors_view,
+    admin_patient_history_view,
+    admin_patients_view,
     appointment_cancel_view,
     appointment_history_view,
     appointment_pay_view,
     appointment_reschedule_view,
     appointments_view,
     doctor_appointments_view,
+    doctor_detail_view,
     doctor_patient_history_view,
     doctor_schedule_view,
     doctor_slots_view,
+    doctors_resolve_view,
     doctors_view,
     hash_password,
     invoices_view,
     issue_auth_token,
+    patient_prescriptions_view,
+    register_view,
 )
 
 
@@ -605,6 +612,253 @@ class TestAppointmentLifecycle(unittest.TestCase):
             Appointment.objects.filter(doctor=unclaimed).delete()
             DoctorAvailability.objects.filter(doctor=unclaimed).delete()
             unclaimed.delete()
+
+    def test_08_doctor_detail_and_frag_batch_resolve(self):
+        detail_resp = doctor_detail_view(
+            self.factory.get(f'/api/doctors/{self.doctor.id}'),
+            self.doctor.id,
+        )
+        self.assertEqual(detail_resp.status_code, 200)
+        detail_data = json.loads(detail_resp.content.decode('utf-8'))
+        self.assertTrue(detail_data['success'])
+        self.assertEqual(detail_data['doctor']['id'], self.doctor.id)
+        self.assertTrue(detail_data['has_structured_schedule'])
+        self.assertEqual(detail_data['doctor']['consultation_fee'], '1200.00')
+
+        # Resolve a batch containing both a CSV/FRAG doctor matching DB and a brand-new CSV entry
+        suffix = os.urandom(2).hex()
+        resolve_resp = doctors_resolve_view(self.factory.post(
+            '/api/doctors/resolve',
+            data=json.dumps({
+                'doctors': [
+                    {
+                        'id': 999999,
+                        'source': 'csv',
+                        'doctor_name': f'Prof. Dr. Resolve Test {suffix}',
+                        'specialization': 'Neurologist',
+                        'chamber': 'Square Hospitals Ltd., Dhanmondi, Dhaka',
+                        'location': 'Dhaka',
+                        'experience': '14 years',
+                        'match_score': 94,
+                        'match_reason': 'High clinical relevance',
+                    }
+                ]
+            }),
+            content_type='application/json',
+        ))
+        self.assertEqual(resolve_resp.status_code, 200)
+        res_data = json.loads(resolve_resp.content.decode('utf-8'))
+        self.assertTrue(res_data['success'])
+        self.assertEqual(len(res_data['doctors']), 1)
+        resolved = res_data['doctors'][0]
+        try:
+            self.assertEqual(resolved['source'], 'db')
+            self.assertEqual(resolved['match_score'], 94)
+            self.assertEqual(resolved['match_reason'], 'High clinical relevance')
+            self.assertTrue(Decimal(resolved['consultation_fee']) >= Decimal('800.00'))
+            self.assertTrue(Doctor.objects.filter(pk=resolved['id']).exists())
+        finally:
+            Doctor.objects.filter(pk=resolved['id']).delete()
+
+    def test_09_admin_appointments_desk_and_unclaimed_confirmation(self):
+        unclaimed = Doctor.objects.create(
+            verification_tier='directory_unclaimed',
+            doctor_name=f'Dr. Desk Unclaimed {os.urandom(2).hex()}',
+            specialization='Orthopedics',
+            hospital='Popular Diagnostic Center',
+            city='Dhaka',
+            consultation_fee=Decimal('900.00'),
+            is_active=True,
+        )
+        try:
+            open_date = _next_matching_date({6, 0, 1, 2, 3}, min_days_ahead=4)
+            book_resp = appointments_view(self.factory.post(
+                '/api/appointments',
+                data=json.dumps({
+                    'user_id': self.patient.id,
+                    'doctor_id': unclaimed.id,
+                    'doctor_source': 'db',
+                    'appointment_date': f'{open_date.isoformat()}T18:00',
+                    'preferred_window': 'Evening (5 PM - 8 PM)',
+                }),
+                content_type='application/json',
+            ))
+            self.assertEqual(book_resp.status_code, 200)
+            appt_id = json.loads(book_resp.content.decode('utf-8'))['appointment_id']
+
+            # Admin filters pending directory requests
+            list_resp = admin_appointments_view(self.factory.get('/api/admin/appointments?status=requests'))
+            self.assertEqual(list_resp.status_code, 200)
+            list_data = json.loads(list_resp.content.decode('utf-8'))
+            self.assertTrue(any(a['id'] == appt_id for a in list_data['appointments']))
+
+            # Admin confirms slot and updates fee to 1050.00 -> unlocks patient payment
+            conf_dt = f'{open_date.isoformat()}T18:30'
+            conf_resp = admin_appointments_view(self.factory.post(
+                '/api/admin/appointments',
+                data=json.dumps({
+                    'id': appt_id,
+                    'action': 'confirm',
+                    'appointment_date': conf_dt,
+                    'fee_amount': '1050.00',
+                    'note': 'Confirmed with chamber manager',
+                }),
+                content_type='application/json',
+            ))
+            self.assertEqual(conf_resp.status_code, 200)
+            conf_data = json.loads(conf_resp.content.decode('utf-8'))
+            self.assertEqual(conf_data['appointment']['status'], 'confirmed')
+            self.assertTrue(conf_data['appointment']['can_pay'])
+            self.assertEqual(conf_data['appointment']['fee_amount'], '1050.00')
+
+            inv = Invoice.objects.get(appointment_id=appt_id)
+            self.assertEqual(inv.amount, Decimal('1050.00'))
+
+            # Now patient payment succeeds for confirmed directory booking
+            pay_resp = appointment_pay_view(
+                self.factory.post(
+                    f'/api/appointments/{appt_id}/pay',
+                    data=json.dumps({'payment_method': 'Nagad'}),
+                    content_type='application/json',
+                ),
+                appt_id,
+            )
+            self.assertEqual(pay_resp.status_code, 200)
+            self.assertEqual(json.loads(pay_resp.content.decode('utf-8'))['appointment']['payment_status'], 'paid')
+
+            # Admin cancel issues 100% refund
+            can_resp = admin_appointments_view(self.factory.post(
+                '/api/admin/appointments',
+                data=json.dumps({'id': appt_id, 'action': 'cancel', 'reason': 'Chamber maintenance'}),
+                content_type='application/json',
+            ))
+            self.assertEqual(can_resp.status_code, 200)
+            can_data = json.loads(can_resp.content.decode('utf-8'))
+            self.assertEqual(can_data['refund']['refund_percent'], 100)
+            self.assertEqual(can_data['refund']['refund_amount'], '1050.00')
+        finally:
+            Invoice.objects.filter(appointment__doctor=unclaimed).delete()
+            Appointment.objects.filter(doctor=unclaimed).delete()
+            unclaimed.delete()
+
+    @patch.dict(os.environ, {'ENFORCE_API_AUTH': 'true'})
+    def test_10_admin_patient_history_and_patient_prescriptions_rbac(self):
+        admin_user = User.objects.create(
+            first_name='Desk',
+            last_name='Admin',
+            email=f'desk_admin_{os.urandom(3).hex()}@medisa.com',
+            password_hash=hash_password('Pass123!'),
+            role='admin',
+        )
+        rx = Prescription.objects.create(
+            prescription_code=f'RX-{os.urandom(3).hex().upper()}',
+            patient=self.patient,
+            doctor=self.doctor,
+            diagnosis='Essential Hypertension',
+            medications_data=[{'name': 'Amlodipine', 'dosage': '5mg'}],
+            advice='Monitor morning BP daily',
+        )
+        try:
+            a_token = issue_auth_token(admin_user)
+            p_token = issue_auth_token(self.patient)
+            other_token = issue_auth_token(self.other_patient)
+
+            # Patient blocked from admin patient history -> 403
+            forbid = admin_patient_history_view(
+                self.factory.get(
+                    f'/api/admin/patients/{self.patient.id}/history',
+                    HTTP_AUTHORIZATION=f'Bearer {p_token}',
+                ),
+                self.patient.id,
+            )
+            self.assertEqual(forbid.status_code, 403)
+
+            # Admin patient registry list -> 200
+            reg_resp = admin_patients_view(
+                self.factory.get(
+                    f'/api/admin/patients?search={self.patient.email}',
+                    HTTP_AUTHORIZATION=f'Bearer {a_token}',
+                )
+            )
+            self.assertEqual(reg_resp.status_code, 200)
+            reg_data = json.loads(reg_resp.content.decode('utf-8'))
+            self.assertTrue(any(p['id'] == self.patient.id for p in reg_data['patients']))
+
+            # Admin longitudinal history -> includes adherence_summary and billing_summary
+            hist_resp = admin_patient_history_view(
+                self.factory.get(
+                    f'/api/admin/patients/{self.patient.id}/history',
+                    HTTP_AUTHORIZATION=f'Bearer {a_token}',
+                ),
+                self.patient.id,
+            )
+            self.assertEqual(hist_resp.status_code, 200)
+            hist_data = json.loads(hist_resp.content.decode('utf-8'))
+            self.assertIn('adherence_summary', hist_data)
+            self.assertIn('billing_summary', hist_data)
+            self.assertEqual(len(hist_data['prescriptions']), 1)
+
+            # Patient prescriptions endpoint: owner allowed, other patient forbidden
+            rx_forbid = patient_prescriptions_view(
+                self.factory.get(
+                    f'/api/prescriptions?user_id={self.patient.id}',
+                    HTTP_AUTHORIZATION=f'Bearer {other_token}',
+                )
+            )
+            self.assertEqual(rx_forbid.status_code, 403)
+
+            rx_ok = patient_prescriptions_view(
+                self.factory.get(
+                    f'/api/prescriptions?user_id={self.patient.id}',
+                    HTTP_AUTHORIZATION=f'Bearer {p_token}',
+                )
+            )
+            self.assertEqual(rx_ok.status_code, 200)
+            rx_data = json.loads(rx_ok.content.decode('utf-8'))
+            self.assertEqual(rx_data['prescriptions'][0]['prescription_code'], rx.prescription_code)
+        finally:
+            rx.delete()
+            admin_user.delete()
+
+    def test_11_doctor_claim_directory_profile_on_register(self):
+        suffix = os.urandom(3).hex()
+        unclaimed = Doctor.objects.create(
+            verification_tier='directory_unclaimed',
+            doctor_name=f'Dr. Claimable {suffix}',
+            specialization='Dermatologist',
+            hospital='Labaid Specialized Hospital',
+            city='Dhaka',
+            consultation_fee=Decimal('900.00'),
+            is_active=True,
+        )
+        created_user = None
+        try:
+            reg_resp = register_view(self.factory.post(
+                '/api/auth/register',
+                data=json.dumps({
+                    'first_name': 'Claimable',
+                    'last_name': suffix,
+                    'email': f'claim_{suffix}@medisa.com',
+                    'password': 'password123',
+                    'role': 'doctor',
+                    'claim_doctor_id': unclaimed.id,
+                }),
+                content_type='application/json',
+            ))
+            self.assertEqual(reg_resp.status_code, 200)
+            reg_data = json.loads(reg_resp.content.decode('utf-8'))
+            self.assertTrue(reg_data['success'])
+            created_user = User.objects.get(pk=reg_data['user']['id'])
+            unclaimed.refresh_from_db()
+            self.assertEqual(unclaimed.user_id, created_user.id)
+            self.assertEqual(unclaimed.verification_tier, 'claimed')
+            self.assertTrue(unclaimed.schedules.filter(is_active=True).exists())
+        finally:
+            DoctorAvailability.objects.filter(doctor=unclaimed).delete()
+            unclaimed.delete()
+            if created_user:
+                HealthProfile.objects.filter(user=created_user).delete()
+                created_user.delete()
 
 
 if __name__ == '__main__':
