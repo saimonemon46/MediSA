@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, getDjangoBase, getFamilyQueryParam } from '../lib/api';
+import { getUser, fmtDate, getDjangoBase, getFamilyQueryParam, getAuthHeaders } from '../lib/api';
 
 // Safe parser for symptoms
 const parseSymptoms = (raw) => {
@@ -59,7 +59,9 @@ export default function Reports() {
     const u = getUser();
     if (!u) return;
     setLoading(true);
-    fetch(`${getDjangoBase()}/reports?user_id=${u.id}${getFamilyQueryParam('&')}`)
+    fetch(`${getDjangoBase()}/reports?user_id=${u.id}${getFamilyQueryParam('&')}`, {
+      headers: getAuthHeaders(),
+    })
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.reports)) {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { getDjangoBase } from '../lib/api';
+import { getDjangoBase, getAuthHeaders } from '../lib/api';
 
 export default function NotificationDropdown({ userId }) {
   const [open, setOpen] = useState(false);
@@ -10,7 +10,7 @@ export default function NotificationDropdown({ userId }) {
 
   const fetchNotifs = () => {
     if (!userId) return;
-    fetch(`${getDjangoBase()}/notifications?user_id=${userId}`)
+    fetch(`${getDjangoBase()}/notifications?user_id=${userId}`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (data.success) {
@@ -40,7 +40,7 @@ export default function NotificationDropdown({ userId }) {
   const markAllRead = () => {
     fetch(`${getDjangoBase()}/notifications`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ user_id: userId, mark_all_read: true })
     })
       .then((r) => r.json())
@@ -53,7 +53,7 @@ export default function NotificationDropdown({ userId }) {
   const markSingleRead = (id) => {
     fetch(`${getDjangoBase()}/notifications`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ user_id: userId, notification_id: id })
     })
       .then((r) => r.json())

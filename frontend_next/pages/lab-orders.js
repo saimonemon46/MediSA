@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, fmtDate, getActiveProfile, getFamilyQueryParam } from '../lib/api';
+import { getUser, getDjangoBase, fmtDate, getActiveProfile, getFamilyQueryParam, getAuthHeaders } from '../lib/api';
 
 export default function LabOrders() {
   const [orders, setOrders] = useState([]);
@@ -16,7 +16,9 @@ export default function LabOrders() {
     setLoading(true);
     const user = getUser();
     const uid = user ? user.id : 1;
-    fetch(`${getDjangoBase()}/lab-orders?user_id=${uid}${getFamilyQueryParam('&')}`)
+    fetch(`${getDjangoBase()}/lab-orders?user_id=${uid}${getFamilyQueryParam('&')}`, {
+      headers: getAuthHeaders(),
+    })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -43,7 +45,7 @@ export default function LabOrders() {
 
     fetch(`${getDjangoBase()}/lab-orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         patient_id: uid,
         family_member_id: activePid !== 'self' ? parseInt(activePid, 10) : null,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getDjangoBase } from '../lib/api';
+import { getDjangoBase, getAuthHeaders } from '../lib/api';
 
 export default function EmergencyCardModal({ isOpen, onClose, userId, familyMemberId = null }) {
   const [data, setData] = useState(null);
@@ -12,7 +12,7 @@ export default function EmergencyCardModal({ isOpen, onClose, userId, familyMemb
     if (familyMemberId && familyMemberId !== 'self') {
       url += `&family_member_id=${encodeURIComponent(familyMemberId)}`;
     }
-    fetch(url)
+    fetch(url, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {

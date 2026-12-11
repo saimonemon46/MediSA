@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase } from '../lib/api';
+import { getUser, getDjangoBase, getAuthHeaders } from '../lib/api';
 
 export default function PatientOpdQueue() {
   const [data, setData] = useState(null);
@@ -11,7 +11,7 @@ export default function PatientOpdQueue() {
   const fetchQueue = () => {
     const u = getUser();
     const uid = u?.id || 1;
-    fetch(`${getDjangoBase()}/erp/queue-tokens?patient_id=${uid}`)
+    fetch(`${getDjangoBase()}/erp/queue-tokens?patient_id=${uid}`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) setData(res);
@@ -31,7 +31,7 @@ export default function PatientOpdQueue() {
     if (!u) return;
     fetch(`${getDjangoBase()}/erp/queue-tokens`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         patient_id: u.id,
         department: dept,

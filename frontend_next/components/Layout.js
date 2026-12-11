@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { getUser, logout, switchRole, getDjangoBase, getActiveProfile, setActiveProfileId } from '../lib/api';
+import { getUser, logout, switchRole, getDjangoBase, getActiveProfile, setActiveProfileId, getAuthHeaders, IS_DEMO_MODE } from '../lib/api';
 import { getLang, setLang, t } from '../lib/i18n';
 import NotificationDropdown from './NotificationDropdown';
 import EmergencyCardModal from './EmergencyCardModal';
@@ -13,6 +13,7 @@ export default function Layout({ children, activePage = 'dashboard' }) {
   const [lang, setCurrentLang] = useState('en');
   const [familyMembers, setFamilyMembers] = useState([]);
   const [activeProfile, setActiveProfile] = useState('self');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     setCurrentLang(getLang());
@@ -29,7 +30,7 @@ export default function Layout({ children, activePage = 'dashboard' }) {
     } else {
       setCurrentUser(u);
       if (u.role === 'patient') {
-        fetch(`${getDjangoBase()}/family?user_id=${u.id}`)
+        fetch(`${getDjangoBase()}/family?user_id=${u.id}`, { headers: getAuthHeaders() })
           .then((r) => r.json())
           .then((res) => {
             if (res.success) {
@@ -42,6 +43,10 @@ export default function Layout({ children, activePage = 'dashboard' }) {
 
     return () => window.removeEventListener('medisa:profile-changed', onProfileChange);
   }, [router]);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [router.asPath]);
 
   const role = user?.role || 'patient';
 
@@ -66,8 +71,12 @@ export default function Layout({ children, activePage = 'dashboard' }) {
 
   return (
     <div className="dashboard-layout">
+      {mobileNavOpen && (
+        <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} />
+      )}
+
       {/* Sidebar */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${mobileNavOpen ? 'mobile-open' : ''}`}>
         <div className="sidebar-brand">
           <Link href={role === 'admin' ? '/admin/dashboard' : (role === 'doctor' ? '/doctor/dashboard' : '/dashboard')} style={{ textDecoration: 'none', color: 'inherit' }}>
             Medi<span>SA</span>
@@ -85,6 +94,12 @@ export default function Layout({ children, activePage = 'dashboard' }) {
               <Link href="/admin/dashboard" className={activePage === 'admin-dashboard' ? 'active' : ''}>
                 <span className="nav-icon">◈</span> {t('nav_admin_overview', lang)}
               </Link>
+              <Link href="/admin/appointments" className={activePage === 'admin-appointments' ? 'active' : ''}>
+                <span className="nav-icon">▷</span> {t('nav_admin_appointments', lang)}
+              </Link>
+              <Link href="/admin/patients" className={activePage === 'admin-patients' ? 'active' : ''}>
+                <span className="nav-icon">⬡</span> {t('nav_admin_patients', lang)}
+              </Link>
               <Link href="/admin/doctors" className={activePage === 'admin-doctors' ? 'active' : ''}>
                 <span className="nav-icon">⊕</span> {t('nav_admin_doctors', lang)}
               </Link>
@@ -95,7 +110,7 @@ export default function Layout({ children, activePage = 'dashboard' }) {
                 <span className="nav-icon">🎟️</span> {t('nav_admin_queue', lang)}
               </Link>
               <Link href="/admin/analytics" className={activePage === 'admin-analytics' ? 'active' : ''}>
-                <span className="nav-icon">⬡</span> {t('nav_admin_analytics', lang)}
+                <span className="nav-icon">◎</span> {t('nav_admin_analytics', lang)}
               </Link>
               <Link href="/invoices" className={activePage === 'invoices' ? 'active' : ''}>
                 <span className="nav-icon">🧾</span> {t('nav_invoices', lang)}
@@ -136,36 +151,15 @@ export default function Layout({ children, activePage = 'dashboard' }) {
             </>
           )}
 
-          {/* PATIENT NAVIGATION */}
+          {/* PATIENT NAVIGATION (STREAMLINED SAAS PORTAL) */}
           {role === 'patient' && (
             <>
-              <div className="nav-section-title">PATIENT PORTAL</div>
+              <div className="nav-section-title">CARE &amp; TRIAGE</div>
               <Link href="/dashboard" className={activePage === 'dashboard' ? 'active' : ''}>
                 <span className="nav-icon">◈</span> {t('nav_dashboard', lang)}
               </Link>
               <Link href="/symptom-chat" className={activePage === 'symptom-chat' ? 'active' : ''}>
                 <span className="nav-icon">◎</span> {t('nav_symptom_chat', lang)}
-              </Link>
-              <Link href="/pill-tracker" className={activePage === 'pill-tracker' ? 'active' : ''}>
-                <span className="nav-icon">💊</span> {t('nav_pill_tracker', lang)}
-              </Link>
-              <Link href="/lab-orders" className={activePage === 'lab-orders' ? 'active' : ''}>
-                <span className="nav-icon">🧪</span> {t('nav_lab_orders', lang)}
-              </Link>
-              <Link href="/vitals" className={activePage === 'vitals' ? 'active' : ''}>
-                <span className="nav-icon">♥</span> {t('nav_vitals', lang)}
-              </Link>
-              <Link href="/family" className={activePage === 'family' ? 'active' : ''}>
-                <span className="nav-icon">👥</span> {t('nav_family', lang)}
-              </Link>
-              <Link href="/reports" className={activePage === 'reports' ? 'active' : ''}>
-                <span className="nav-icon">◉</span> {t('nav_reports', lang)}
-              </Link>
-              <Link href="/documents" className={activePage === 'documents' ? 'active' : ''}>
-                <span className="nav-icon">⬡</span> {t('nav_documents', lang)}
-              </Link>
-              <Link href="/medications" className={activePage === 'medications' ? 'active' : ''}>
-                <span className="nav-icon">◇</span> {t('nav_medications', lang)}
               </Link>
               <Link href="/doctors" className={activePage === 'doctors' ? 'active' : ''}>
                 <span className="nav-icon">⊕</span> {t('nav_doctors', lang)}
@@ -173,17 +167,33 @@ export default function Layout({ children, activePage = 'dashboard' }) {
               <Link href="/appointments" className={activePage === 'appointments' ? 'active' : ''}>
                 <span className="nav-icon">▷</span> {t('nav_appointments', lang)}
               </Link>
-              <Link href="/opd-queue" className={activePage === 'opd-queue' ? 'active' : ''}>
-                <span className="nav-icon">🎟️</span> {t('nav_opd_status', lang)}
+
+              <div className="nav-section-title">HEALTH RECORDS</div>
+              <Link href="/reports" className={activePage === 'reports' ? 'active' : ''}>
+                <span className="nav-icon">◉</span> {t('nav_reports', lang)}
               </Link>
+              <Link href="/documents" className={activePage === 'documents' ? 'active' : ''}>
+                <span className="nav-icon">⬡</span> {t('nav_documents', lang)}
+              </Link>
+              <Link
+                href="/medications"
+                className={['medications', 'pill-tracker', 'lab-orders'].includes(activePage) ? 'active' : ''}
+              >
+                <span className="nav-icon">◇</span> {t('nav_medications', lang)}
+              </Link>
+              <Link href="/vitals" className={activePage === 'vitals' ? 'active' : ''}>
+                <span className="nav-icon">♥</span> {t('nav_vitals', lang)}
+              </Link>
+
+              <div className="nav-section-title">ACCOUNT</div>
               <Link href="/invoices" className={activePage === 'invoices' ? 'active' : ''}>
                 <span className="nav-icon">🧾</span> {t('nav_invoices', lang)}
               </Link>
-              <Link href="/profile" className={activePage === 'profile' ? 'active' : ''}>
+              <Link
+                href="/profile"
+                className={['profile', 'family'].includes(activePage) ? 'active' : ''}
+              >
                 <span className="nav-icon">🪪</span> {t('nav_profile', lang)}
-              </Link>
-              <Link href="/research-evaluation" className={activePage === 'research-evaluation' ? 'active' : ''}>
-                <span className="nav-icon">◫</span> {t('nav_research', lang)}
               </Link>
             </>
           )}
@@ -213,7 +223,15 @@ export default function Layout({ children, activePage = 'dashboard' }) {
       <div className="main-viewport">
         {/* Top Header Bar for SaaS Utilities */}
         <header className="top-saas-bar">
-          <div className="saas-bar-left">
+          <div className="saas-bar-left" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              aria-label="Toggle navigation menu"
+            >
+              ☰
+            </button>
             <span className="saas-system-tag">🏥 {t('saas_title', lang)}</span>
           </div>
 
@@ -243,15 +261,17 @@ export default function Layout({ children, activePage = 'dashboard' }) {
               </div>
             )}
 
-            {/* Quick Demo Role Switcher */}
-            <div className="demo-role-switcher" title="Switch role for demo and evaluation">
-              <span className="switcher-label">{t('view_as', lang)}</span>
-              <select value={role} onChange={handleRoleChange} className="role-select">
-                <option value="patient">👤 Patient (John Doe)</option>
-                <option value="doctor">🩺 Doctor (Dr. Rahim Ahmed)</option>
-                <option value="admin">🛡️ Hospital Admin</option>
-              </select>
-            </div>
+            {/* Quick Demo Role Switcher (only shown in explicit demo mode) */}
+            {IS_DEMO_MODE && (
+              <div className="demo-role-switcher" title="Switch role for demo and evaluation">
+                <span className="switcher-label">{t('view_as', lang)}</span>
+                <select value={role} onChange={handleRoleChange} className="role-select">
+                  <option value="patient">👤 Patient (John Doe)</option>
+                  <option value="doctor">🩺 Doctor (Dr. Rahim Ahmed)</option>
+                  <option value="admin">🛡️ Hospital Admin</option>
+                </select>
+              </div>
+            )}
 
             {/* Emergency Card Modal Trigger */}
             <button
@@ -271,6 +291,21 @@ export default function Layout({ children, activePage = 'dashboard' }) {
 
         {/* Page Content */}
         <main className="main-content">{children}</main>
+
+        {/* Grounded SaaS Portal Footer */}
+        <footer className="portal-footer">
+          <span>
+            © {new Date().getFullYear()} MediSA Healthcare SaaS · Decision-support platform only — consult BMDC-registered physicians.
+          </span>
+          <div className="portal-footer-links">
+            <span>Emergency: <strong>999</strong></span>
+            {role === 'patient' && <Link href="/doctors">Find Doctors</Link>}
+            {role === 'patient' && <Link href="/appointments">Appointments</Link>}
+            {role === 'patient' && <Link href="/invoices">Billing</Link>}
+            {role === 'doctor' && <Link href="/doctor/appointments">Consultations</Link>}
+            {role === 'admin' && <Link href="/admin/appointments">Clinic Desk</Link>}
+          </div>
+        </footer>
       </div>
 
       {/* Emergency Medical ID Modal */}

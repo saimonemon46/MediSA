@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
 import EmergencyCardModal from '../components/EmergencyCardModal';
-import { getUser, getDjangoBase, fmtDate, setActiveProfileId, getActiveProfile } from '../lib/api';
+import { getUser, getDjangoBase, fmtDate, setActiveProfileId, getActiveProfile, getAuthHeaders } from '../lib/api';
 
 export default function FamilyProfiles() {
   const router = useRouter();
@@ -32,8 +32,8 @@ export default function FamilyProfiles() {
     const uid = user ? user.id : 1;
 
     Promise.all([
-      fetch(`${getDjangoBase()}/family?user_id=${uid}`).then((r) => r.json()),
-      fetch(`${getDjangoBase()}/profile?user_id=${uid}`).then((r) => r.json()).catch(() => null),
+      fetch(`${getDjangoBase()}/family?user_id=${uid}`, { headers: getAuthHeaders() }).then((r) => r.json()),
+      fetch(`${getDjangoBase()}/profile?user_id=${uid}`, { headers: getAuthHeaders() }).then((r) => r.json()).catch(() => null),
     ])
       .then(([famRes, profRes]) => {
         if (famRes?.success) {
@@ -88,7 +88,7 @@ export default function FamilyProfiles() {
 
     fetch(`${getDjangoBase()}/family`, {
       method: isEdit ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         id: editingMember?.id,
         user_id: uid,
@@ -118,7 +118,7 @@ export default function FamilyProfiles() {
     const uid = user ? user.id : 1;
     fetch(`${getDjangoBase()}/family`, {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ id: m.id, user_id: uid })
     })
       .then((r) => r.json())

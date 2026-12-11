@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, getFamilyQueryParam } from '../lib/api';
+import { getUser, getDjangoBase, getFamilyQueryParam, getAuthHeaders } from '../lib/api';
 
 export default function PillTracker() {
   const [data, setData] = useState(null);
@@ -12,7 +12,9 @@ export default function PillTracker() {
     setLoading(true);
     const user = getUser();
     const uid = user ? user.id : 1;
-    fetch(`${getDjangoBase()}/medications/adherence?user_id=${uid}${getFamilyQueryParam('&')}`)
+    fetch(`${getDjangoBase()}/medications/adherence?user_id=${uid}${getFamilyQueryParam('&')}`, {
+      headers: getAuthHeaders(),
+    })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -35,7 +37,7 @@ export default function PillTracker() {
 
     fetch(`${getDjangoBase()}/medications/adherence`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         user_id: uid,
         medication_id: medId,
