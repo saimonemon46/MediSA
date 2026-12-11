@@ -1,7 +1,7 @@
 import re
 import uuid
 from datetime import datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.utils import timezone
@@ -11,8 +11,16 @@ from .models import (
     AppointmentEvent,
     AuditLog,
     DoctorAvailability,
+    FamilyMember,
     Invoice,
+    LabOrder,
+    MedicalDocument,
+    MedicationLog,
+    MedicationSchedule,
     Notification,
+    PatientVital,
+    Prescription,
+    TriageReport,
 )
 
 ACTIVE_SLOT_STATUSES = ('pending', 'confirmed', 'rescheduled')
@@ -255,11 +263,26 @@ def validate_appointment_slot(doctor, appt_dt, exclude_appointment_id=None):
     Returns (is_valid: bool, duration_mins: int, error_message: str|None, status_code: int).
     """
     active_schedules = list(doctor.schedules.filter(is_active=True).order_by('day_of_week', 'start_time'))
-    if not active_schedules:
-        return True, 30, None, 200
-
     tz = timezone.get_current_timezone()
     local_dt = timezone.localtime(appt_dt, tz) if timezone.is_aware(appt_dt) else timezone.make_aware(appt_dt, tz)
+
+    if not active_schedules:
+        if local_dt > timezone.now():
+            slot_end = local_dt + timedelta(minutes=30)
+            booked_intervals = _booked_intervals_for_date(
+                doctor,
+                local_dt.date(),
+                exclude_appointment_id=exclude_appointment_id,
+            )
+            if any(b_start < slot_end and b_end > local_dt for b_start, b_end in booked_intervals):
+                return (
+                    False,
+                    30,
+                    "This time slot is already booked. Please choose another available time.",
+                    409,
+                )
+        return True, 30, None, 200
+
     day_scheds = [s for s in active_schedules if s.day_of_week == local_dt.weekday()]
 
     if not day_scheds:
@@ -654,17 +677,124 @@ def cancel_appointment(appointment, actor_role='patient', actor_name=None, reaso
     return True, f"Appointment cancelled.{refund_summary}", 200, policy
 
 
+@transaction.atomic
+def confirm_appointment(appointment, actor_role='admin', actor_name=None, new_dt=None, fee_amount=None, note=''):
+    """Confirm a pending/rescheduled appointment (including directory slot requests), optionally adjusting slot & fee."""
+    appt = (
+        Appointment.objects.select_for_update()
+        .select_related('doctor', 'user')
+        .get(pk=appointment.pk)
+    )
+
+    if appt.status in ('cancelled', 'completed', 'no_show'):
+        return False, f"Cannot confirm a {appt.status} appointment.", 400
+
+    slot_changed = False
+    if new_dt is not None and new_dt != appt.appointment_date:
+        valid, slot_dur, err_msg, code = validate_appointment_slot(
+            appt.doctor,
+            new_dt,
+            exclude_appointment_id=appt.id,
+        )
+        if not valid:
+            return False, err_msg, code
+        appt.appointment_date = new_dt
+        appt.duration_mins = slot_dur
+        slot_changed = True
+
+    if fee_amount is not None and str(fee_amount).strip() != '' and appt.payment_status != 'paid':
+        try:
+            fee_val = Decimal(str(fee_amount).strip()).quantize(Decimal('0.01'))
+            if fee_val < Decimal('0.00'):
+                return False, 'Consultation fee must be >= 0.', 400
+            appt.fee_amount = fee_val
+            inv = appt.invoices.order_by('-created_at').first()
+            if inv and inv.status == 'pending':
+                inv.amount = fee_val
+                inv.save(update_fields=['amount'])
+        except (InvalidOperation, ValueError):
+            return False, 'Invalid consultation fee amount.', 400
+
+    appt.status = 'confirmed'
+    appt.save()
+
+    actor_label = actor_name or (appt.doctor.doctor_name if actor_role == 'doctor' else 'Hospital Admin')
+    note_text = (note or '').strip()
+    detail_msg = (
+        f"Slot confirmed for {appt.appointment_date.strftime('%b %d, %Y %I:%M %p')} "
+        f"(Fee: ৳{appt.fee_amount} BDT)."
+    )
+    if slot_changed:
+        detail_msg = f"Updated and confirmed slot for {appt.appointment_date.strftime('%b %d, %Y %I:%M %p')} (Fee: ৳{appt.fee_amount} BDT)."
+    if note_text:
+        detail_msg += f" Note: {note_text}"
+
+    record_appointment_event(
+        appt,
+        'confirmed',
+        actor_role=actor_role,
+        actor_name=actor_label,
+        details=detail_msg,
+        metadata={
+            'appointment_date': appt.appointment_date.isoformat(),
+            'fee_amount': str(appt.fee_amount),
+            'note': note_text,
+        },
+    )
+
+    pay_hint = (
+        f" Consultation fee (৳{appt.fee_amount} BDT) is now open for online payment in Appointments."
+        if appt.payment_status != 'paid'
+        else ''
+    )
+    Notification.objects.create(
+        user=appt.user,
+        title='Appointment Slot Confirmed',
+        message=(
+            f"Your appointment #{appt.id} with {appt.doctor.doctor_name} is confirmed for "
+            f"{appt.appointment_date.strftime('%b %d, %Y %I:%M %p')}.{pay_hint}"
+        ),
+        type='appointment',
+        link='/appointments',
+    )
+    if appt.doctor.user and actor_role != 'doctor':
+        Notification.objects.create(
+            user=appt.doctor.user,
+            title='Clinic Confirmed Consultation Slot',
+            message=(
+                f"Appointment #{appt.id} with {appt.user.first_name} {appt.user.last_name} "
+                f"confirmed for {appt.appointment_date.strftime('%b %d, %Y %I:%M %p')}."
+            ),
+            type='appointment',
+            link='/doctor/appointments',
+        )
+
+    AuditLog.objects.create(
+        action='APPOINTMENT_CONFIRMED',
+        actor=actor_label,
+        details=f"Confirmed Appointment #{appt.id} with {appt.doctor.doctor_name} for {appt.appointment_date.isoformat()}.",
+    )
+
+    return True, detail_msg, 200
+
+
 def serialize_appointment(appt, include_events=True, viewer_role='patient'):
     invoices = list(appt.invoices.all())
     latest_inv = invoices[0] if invoices else None
     policy = calculate_refund_policy(appt, actor_role=viewer_role)
     can_modify = appt.status in ACTIVE_SLOT_STATUSES
     can_reschedule = can_modify and (viewer_role != 'patient' or appt.reschedule_count < MAX_PATIENT_RESCHEDULES)
+    fam_member = getattr(appt, 'family_member', None) if appt.family_member_id else None
+    triage_rep = getattr(appt, 'triage_report', None) if getattr(appt, 'triage_report_id', None) else None
 
     payload = {
         'id': appt.id,
         'user_id': appt.user_id,
         'family_member_id': appt.family_member_id,
+        'family_member_name': fam_member.full_name if fam_member else None,
+        'triage_report_id': getattr(appt, 'triage_report_id', None),
+        'triage_report_condition': triage_rep.possible_condition if triage_rep else None,
+        'triage_report_urgency': triage_rep.urgency if triage_rep else None,
         'doctor_id': appt.doctor_id,
         'patient_id': appt.user_id,
         'patient_name': f"{appt.user.first_name} {appt.user.last_name}",
@@ -699,6 +829,7 @@ def serialize_appointment(appt, include_events=True, viewer_role='patient'):
         'can_reschedule': can_reschedule,
         'can_cancel': can_modify,
         'doctor_verification_tier': appt.doctor.verification_tier,
+        'doctor_has_account': bool(appt.doctor.user_id),
         'refund_preview': {
             'eligible': policy['eligible'],
             'refund_percent': policy['refund_percent'],
@@ -710,6 +841,10 @@ def serialize_appointment(appt, include_events=True, viewer_role='patient'):
         'specialization': appt.doctor.specialization,
         'hospital': appt.doctor.hospital or '',
         'location': appt.doctor.location or '',
+        'doctor_city': appt.doctor.city or appt.doctor.location or '',
+        'doctor_area': appt.doctor.area or '',
+        'doctor_education': appt.doctor.education or '',
+        'doctor_experience': appt.doctor.experience or '',
         'contact': appt.doctor.contact or '',
         'created_at': appt.created_at.isoformat(),
         'updated_at': appt.updated_at.isoformat() if appt.updated_at else appt.created_at.isoformat(),
@@ -731,3 +866,217 @@ def serialize_appointment(appt, include_events=True, viewer_role='patient'):
         ]
 
     return payload
+
+
+def build_patient_history_payload(patient, viewer_role='doctor'):
+    """Build complete longitudinal patient dossier (clinical, adherence, and billing) for doctors & admins."""
+    hp = getattr(patient, 'health_profile', None)
+    family = [
+        {
+            'id': fm.id,
+            'full_name': fm.full_name,
+            'relationship': fm.relationship,
+            'dob': fm.dob.isoformat() if fm.dob else None,
+            'gender': fm.gender,
+            'blood_group': fm.blood_group or '',
+            'allergies': fm.allergies or '',
+            'chronic_conditions': fm.chronic_conditions or '',
+        }
+        for fm in FamilyMember.objects.filter(primary_user=patient)
+    ]
+
+    triage_reports = [
+        {
+            'id': r.id,
+            'session_id': r.session_id,
+            'family_member_id': r.family_member_id,
+            'possible_condition': r.possible_condition,
+            'urgency': r.urgency,
+            'recommended_specialist': r.recommended_specialist or '',
+            'reasoning': r.reasoning or '',
+            'guidance': r.guidance or '',
+            'explanation': r.explanation or '',
+            'symptoms_listed': r.symptoms_listed or [],
+            'differential_diagnoses': r.differential_diagnoses or [],
+            'urgency_assessment': r.urgency_assessment or {},
+            'image_analysis': r.image_analysis,
+            'image_path': r.image_path,
+            'created_at': r.created_at.isoformat(),
+        }
+        for r in TriageReport.objects.filter(user=patient).order_by('-created_at')
+    ]
+
+    appointments = [
+        serialize_appointment(a, include_events=True, viewer_role=viewer_role)
+        for a in Appointment.objects.filter(user=patient)
+        .select_related('doctor', 'user', 'family_member', 'triage_report')
+        .prefetch_related('invoices', 'events')
+        .order_by('-appointment_date')
+    ]
+
+    prescriptions = [
+        {
+            'id': p.id,
+            'prescription_code': p.prescription_code,
+            'doctor_id': p.doctor_id,
+            'doctor_name': p.doctor.doctor_name,
+            'doctor_specialization': p.doctor.specialization,
+            'appointment_id': p.appointment_id,
+            'diagnosis': p.diagnosis,
+            'clinical_notes': p.clinical_notes or '',
+            'medications': p.medications_data or [],
+            'advice': p.advice or '',
+            'follow_up_date': p.follow_up_date.isoformat() if p.follow_up_date else None,
+            'created_at': p.created_at.isoformat(),
+        }
+        for p in Prescription.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
+    ]
+
+    lab_orders = [
+        {
+            'id': lo.id,
+            'test_name': lo.test_name,
+            'category': lo.category,
+            'urgency': lo.urgency,
+            'status': lo.status,
+            'results_summary': lo.results_summary or '',
+            'abnormal_flag': lo.abnormal_flag,
+            'doctor_name': lo.doctor.doctor_name if lo.doctor else '',
+            'created_at': lo.created_at.isoformat(),
+        }
+        for lo in LabOrder.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
+    ]
+
+    documents = []
+    for doc in MedicalDocument.objects.filter(user=patient).order_by('-uploaded_at'):
+        clean_path = (doc.file_path or '').lstrip('/')
+        doc_url = f"/{clean_path}" if clean_path.startswith('uploads/') else f"/uploads/{clean_path}"
+        documents.append({
+            'id': doc.id,
+            'original_name': doc.original_name,
+            'document_type': doc.document_type,
+            'file_path': doc.file_path,
+            'url': doc_url,
+            'file_size': doc.file_size,
+            'mime_type': doc.mime_type,
+            'ai_analysis': doc.ai_analysis,
+            'uploaded_at': doc.uploaded_at.isoformat(),
+        })
+
+    vitals = [
+        {
+            'id': v.id,
+            'systolic': v.systolic,
+            'diastolic': v.diastolic,
+            'blood_glucose': v.blood_glucose,
+            'heart_rate': v.heart_rate,
+            'temperature': v.temperature,
+            'weight': v.weight,
+            'height': v.height,
+            'bmi': v.bmi,
+            'notes': v.notes or '',
+            'recorded_at': v.recorded_at.isoformat(),
+        }
+        for v in PatientVital.objects.filter(user=patient).order_by('-recorded_at')[:15]
+    ]
+
+    medications = [
+        {
+            'id': m.id,
+            'medicine_name': m.medicine_name,
+            'dosage': m.dosage or '',
+            'frequency': m.frequency,
+            'start_date': m.start_date.isoformat() if m.start_date else None,
+            'end_date': m.end_date.isoformat() if m.end_date else None,
+            'instructions': m.instructions or '',
+            'active': m.active,
+        }
+        for m in MedicationSchedule.objects.filter(user=patient).order_by('-active', '-created_at')
+    ]
+
+    now_date = timezone.localdate()
+    week_ago = now_date - timedelta(days=7)
+    active_med_ids = list(
+        MedicationSchedule.objects.filter(user=patient, active=True).values_list('id', flat=True)
+    )
+    week_logs = MedicationLog.objects.filter(
+        user=patient,
+        date__gte=week_ago,
+        medication_id__in=active_med_ids,
+    )
+    total_doses = week_logs.count()
+    taken_doses = week_logs.filter(taken=True).count()
+    compliance_pct = round((taken_doses / total_doses) * 100, 1) if total_doses > 0 else 0.0
+    taken_dates = set(week_logs.filter(taken=True).values_list('date', flat=True))
+    streak_days = 0
+    cursor = now_date if now_date in taken_dates else (now_date - timedelta(days=1))
+    while cursor in taken_dates:
+        streak_days += 1
+        cursor = cursor - timedelta(days=1)
+
+    invoices_qs = Invoice.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
+    all_invoices = list(invoices_qs)
+    total_billed = sum((inv.amount or Decimal('0.00')) for inv in all_invoices if inv.status != 'cancelled')
+    total_paid = sum(
+        ((inv.amount or Decimal('0.00')) - (inv.refund_amount or Decimal('0.00')))
+        for inv in all_invoices
+        if inv.status in ('paid', 'partially_refunded')
+    )
+    total_pending = sum((inv.amount or Decimal('0.00')) for inv in all_invoices if inv.status == 'pending')
+    total_refunded = sum((inv.refund_amount or Decimal('0.00')) for inv in all_invoices)
+
+    billing_invoices = [
+        {
+            'id': inv.id,
+            'invoice_id': inv.invoice_id,
+            'doctor_name': inv.doctor.doctor_name if inv.doctor else 'Hospital Platform',
+            'appointment_id': inv.appointment_id,
+            'service_type': inv.service_type,
+            'amount': str(inv.amount),
+            'currency': inv.currency,
+            'status': inv.status,
+            'payment_method': inv.payment_method or '',
+            'transaction_ref': inv.transaction_ref or '',
+            'paid_at': inv.paid_at.isoformat() if inv.paid_at else None,
+            'refund_amount': str(inv.refund_amount),
+            'refund_reason': inv.refund_reason or '',
+            'created_at': inv.created_at.isoformat(),
+        }
+        for inv in all_invoices[:20]
+    ]
+
+    return {
+        'success': True,
+        'patient': {
+            'id': patient.id,
+            'name': f"{patient.first_name} {patient.last_name}",
+            'email': patient.email,
+            'phone': patient.phone or '',
+            'dob': patient.dob.isoformat() if patient.dob else None,
+            'blood_group': hp.blood_group if hp and hp.blood_group else 'Not recorded',
+            'allergies': hp.allergies if hp and hp.allergies else 'None reported',
+            'chronic_conditions': hp.chronic_conditions if hp and hp.chronic_conditions else 'None reported',
+            'emergency_contact': hp.emergency_contact if hp and hp.emergency_contact else 'Not recorded',
+        },
+        'family_members': family,
+        'triage_reports': triage_reports,
+        'appointments': appointments,
+        'prescriptions': prescriptions,
+        'lab_orders': lab_orders,
+        'documents': documents,
+        'vitals': vitals,
+        'medications': medications,
+        'adherence_summary': {
+            'compliance_percentage': compliance_pct,
+            'streak_days': streak_days,
+            'doses_taken': taken_doses,
+            'total_doses': total_doses,
+        },
+        'billing_summary': {
+            'total_billed': str(Decimal(total_billed).quantize(Decimal('0.01'))),
+            'total_paid': str(Decimal(total_paid).quantize(Decimal('0.01'))),
+            'total_pending': str(Decimal(total_pending).quantize(Decimal('0.01'))),
+            'total_refunded': str(Decimal(total_refunded).quantize(Decimal('0.01'))),
+            'invoices': billing_invoices,
+        },
+    }

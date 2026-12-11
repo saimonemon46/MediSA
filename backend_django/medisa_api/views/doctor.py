@@ -23,11 +23,14 @@ from ..models import (
 )
 from .. import storage
 from ..appointment_service import (
+    build_patient_history_payload,
     cancel_appointment,
+    confirm_appointment,
     format_doctor_availability_summary,
     get_doctor_slots_for_date,
     parse_appointment_datetime,
     parse_date_param,
+    pay_appointment_fee,
     record_appointment_event,
     reschedule_appointment,
     serialize_appointment,
@@ -95,12 +98,22 @@ def doctor_dashboard_view(request):
     pending_appts = Appointment.objects.filter(doctor=doctor, status='pending').count()
     completed_appts = Appointment.objects.filter(doctor=doctor, status='completed').count()
     today_appts = Appointment.objects.filter(doctor=doctor, appointment_date__gte=today_start).exclude(status='cancelled').count()
+    upcoming_appts = Appointment.objects.filter(doctor=doctor, appointment_date__gte=now, status__in=('pending', 'confirmed', 'rescheduled')).count()
+    paid_appts = Appointment.objects.filter(doctor=doctor, payment_status='paid').count()
+    today_rev = (
+        Invoice.objects.filter(
+            doctor=doctor,
+            status__in=('paid', 'partially_refunded'),
+            paid_at__gte=today_start,
+        ).aggregate(total=Sum('amount'))['total']
+        or Decimal('0.00')
+    )
     prescriptions_count = Prescription.objects.filter(doctor=doctor).count()
 
     # Today's / upcoming appointments list
     today_list = (
         Appointment.objects.filter(doctor=doctor)
-        .select_related('user', 'doctor')
+        .select_related('user', 'doctor', 'family_member', 'triage_report')
         .prefetch_related('invoices', 'events')
         .order_by('appointment_date')[:10]
     )
@@ -143,6 +156,9 @@ def doctor_dashboard_view(request):
             'pending_appointments': pending_appts,
             'completed_consultations': completed_appts,
             'today_appointments': today_appts,
+            'upcoming_appointments': upcoming_appts,
+            'paid_appointments': paid_appts,
+            'today_revenue_bdt': float(today_rev),
             'prescriptions_issued': prescriptions_count
         },
         'schedule': schedule_data,
@@ -170,7 +186,7 @@ def doctor_appointments_view(request):
         patient_id = request.GET.get('patient_id')
         qs = (
             Appointment.objects.filter(doctor=doctor)
-            .select_related('user', 'doctor')
+            .select_related('user', 'doctor', 'family_member', 'triage_report')
             .prefetch_related('invoices', 'events')
             .order_by('-appointment_date')
         )
@@ -217,12 +233,60 @@ def doctor_appointments_view(request):
 
         appt = (
             Appointment.objects.filter(id=int(appt_id))
-            .select_related('user', 'doctor')
+            .select_related('user', 'doctor', 'family_member', 'triage_report')
             .prefetch_related('invoices', 'events')
             .first()
         )
         if not appt:
             return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+        claims = verify_auth_token(request)
+        caller_role = claims.get('role') if claims else 'doctor'
+        if caller_role != 'admin' and appt.doctor_id != doctor.id:
+            return JsonResponse({'success': False, 'message': "Cannot modify another physician's appointment."}, status=403)
+
+        if action == 'confirm':
+            raw_new_dt = data.get('appointment_date') or data.get('new_date')
+            new_dt = None
+            if raw_new_dt:
+                try:
+                    new_dt = parse_appointment_datetime(raw_new_dt)
+                except ValueError as exc:
+                    return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+            ok, msg, code = confirm_appointment(
+                appt,
+                actor_role='doctor',
+                actor_name=doctor.doctor_name,
+                new_dt=new_dt,
+                fee_amount=data.get('fee_amount'),
+                note=data.get('note', ''),
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('user', 'doctor', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role='doctor'),
+            })
+
+        if action in ('collect_payment', 'pay'):
+            ok, msg, code, paid_inv = pay_appointment_fee(
+                appt,
+                payment_method=data.get('payment_method', 'Cash (Chamber Desk)'),
+                actor_role='doctor',
+                actor_name=doctor.doctor_name,
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('user', 'doctor', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'invoice_id': paid_inv.invoice_id,
+                'transaction_ref': paid_inv.transaction_ref,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role='doctor'),
+            })
 
         if action == 'reschedule':
             try:
@@ -238,7 +302,7 @@ def doctor_appointments_view(request):
             )
             if not ok:
                 return JsonResponse({'success': False, 'message': msg}, status=code)
-            appt = Appointment.objects.select_related('user', 'doctor').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            appt = Appointment.objects.select_related('user', 'doctor', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
             return JsonResponse({
                 'success': True,
                 'message': msg,
@@ -254,7 +318,7 @@ def doctor_appointments_view(request):
             )
             if not ok:
                 return JsonResponse({'success': False, 'message': msg}, status=code)
-            appt = Appointment.objects.select_related('user', 'doctor').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            appt = Appointment.objects.select_related('user', 'doctor', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
             return JsonResponse({
                 'success': True,
                 'message': msg,
@@ -317,7 +381,7 @@ def doctor_appointments_view(request):
                 link='/appointments'
             )
 
-        appt = Appointment.objects.select_related('user', 'doctor').prefetch_related('invoices', 'events').get(pk=appt.pk)
+        appt = Appointment.objects.select_related('user', 'doctor', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
         return JsonResponse({
             'success': True,
             'message': f'Appointment #{appt_id} updated',
@@ -325,6 +389,84 @@ def doctor_appointments_view(request):
         })
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+
+def apply_doctor_schedules(doctor, schedules_input, fee_raw=None):
+    """Validate and apply weekly chamber schedules and optional fee for a Doctor.
+
+    Returns (ok: bool, result_or_error_msg, status_code: int).
+    """
+    if fee_raw is not None and str(fee_raw).strip() != '':
+        try:
+            fee_val = Decimal(str(fee_raw).strip()).quantize(Decimal('0.01'))
+            if fee_val < Decimal('0.00'):
+                return False, 'consultation_fee must be >= 0', 400
+            doctor.consultation_fee = fee_val
+        except (InvalidOperation, ValueError):
+            return False, 'Invalid consultation_fee', 400
+
+    parsed_rows = []
+    if schedules_input is not None:
+        if not isinstance(schedules_input, list):
+            return False, 'schedules must be a list', 400
+        seen_keys = set()
+        for idx, item in enumerate(schedules_input):
+            if not isinstance(item, dict):
+                return False, f'Invalid schedule entry at index {idx}', 400
+            try:
+                day = int(item.get('day_of_week'))
+            except (TypeError, ValueError):
+                return False, f'Invalid day_of_week at index {idx}', 400
+            if day < 0 or day > 6:
+                return False, 'day_of_week must be between 0 (Monday) and 6 (Sunday)', 400
+
+            try:
+                start_t = _parse_hhmm(item.get('start_time'))
+                end_t = _parse_hhmm(item.get('end_time'))
+            except ValueError as exc:
+                return False, str(exc), 400
+
+            if start_t >= end_t:
+                return False, 'start_time must be earlier than end_time', 400
+
+            try:
+                slot_dur = int(item.get('slot_duration_mins', 30))
+            except (TypeError, ValueError):
+                return False, 'Invalid slot_duration_mins', 400
+            if slot_dur not in (10, 15, 20, 30, 45, 60):
+                return False, 'slot_duration_mins must be one of 10, 15, 20, 30, 45, 60', 400
+
+            key = (day, start_t)
+            if key in seen_keys:
+                return False, 'Duplicate schedule window for same day and start_time', 400
+            seen_keys.add(key)
+
+            parsed_rows.append(
+                DoctorAvailability(
+                    doctor=doctor,
+                    day_of_week=day,
+                    start_time=start_t,
+                    end_time=end_t,
+                    slot_duration_mins=slot_dur,
+                    chamber_name=(item.get('chamber_name') or doctor.hospital or '').strip() or None,
+                    is_active=bool(item.get('is_active', True)),
+                )
+            )
+
+    with transaction.atomic():
+        doctor.save()
+        if schedules_input is not None:
+            doctor.schedules.all().delete()
+            if parsed_rows:
+                DoctorAvailability.objects.bulk_create(parsed_rows)
+        summary = format_doctor_availability_summary(doctor)
+
+    active_schedules = [serialize_schedule(s) for s in doctor.schedules.filter(is_active=True)]
+    return True, {
+        'availability': summary,
+        'consultation_fee': str(doctor.consultation_fee),
+        'schedules': active_schedules,
+    }, 200
 
 
 @csrf_exempt
@@ -363,81 +505,17 @@ def doctor_schedule_view(request):
 
     if request.method in ('POST', 'PUT'):
         data = req_data or {}
-        schedules_input = data.get('schedules')
-        fee_raw = data.get('consultation_fee')
-
-        if fee_raw is not None and str(fee_raw).strip() != '':
-            try:
-                fee_val = Decimal(str(fee_raw).strip()).quantize(Decimal('0.01'))
-                if fee_val < Decimal('0.00'):
-                    return JsonResponse({'success': False, 'message': 'consultation_fee must be >= 0'}, status=400)
-                doctor.consultation_fee = fee_val
-            except (InvalidOperation, ValueError):
-                return JsonResponse({'success': False, 'message': 'Invalid consultation_fee'}, status=400)
-
-        parsed_rows = []
-        if schedules_input is not None:
-            if not isinstance(schedules_input, list):
-                return JsonResponse({'success': False, 'message': 'schedules must be a list'}, status=400)
-            seen_keys = set()
-            for idx, item in enumerate(schedules_input):
-                if not isinstance(item, dict):
-                    return JsonResponse({'success': False, 'message': f'Invalid schedule entry at index {idx}'}, status=400)
-                try:
-                    day = int(item.get('day_of_week'))
-                except (TypeError, ValueError):
-                    return JsonResponse({'success': False, 'message': f'Invalid day_of_week at index {idx}'}, status=400)
-                if day < 0 or day > 6:
-                    return JsonResponse({'success': False, 'message': 'day_of_week must be between 0 (Monday) and 6 (Sunday)'}, status=400)
-
-                try:
-                    start_t = _parse_hhmm(item.get('start_time'))
-                    end_t = _parse_hhmm(item.get('end_time'))
-                except ValueError as exc:
-                    return JsonResponse({'success': False, 'message': str(exc)}, status=400)
-
-                if start_t >= end_t:
-                    return JsonResponse({'success': False, 'message': 'start_time must be earlier than end_time'}, status=400)
-
-                try:
-                    slot_dur = int(item.get('slot_duration_mins', 30))
-                except (TypeError, ValueError):
-                    return JsonResponse({'success': False, 'message': 'Invalid slot_duration_mins'}, status=400)
-                if slot_dur not in (10, 15, 20, 30, 45, 60):
-                    return JsonResponse({'success': False, 'message': 'slot_duration_mins must be one of 10, 15, 20, 30, 45, 60'}, status=400)
-
-                key = (day, start_t)
-                if key in seen_keys:
-                    return JsonResponse({'success': False, 'message': 'Duplicate schedule window for same day and start_time'}, status=400)
-                seen_keys.add(key)
-
-                parsed_rows.append(
-                    DoctorAvailability(
-                        doctor=doctor,
-                        day_of_week=day,
-                        start_time=start_t,
-                        end_time=end_t,
-                        slot_duration_mins=slot_dur,
-                        chamber_name=(item.get('chamber_name') or doctor.hospital or '').strip() or None,
-                        is_active=bool(item.get('is_active', True)),
-                    )
-                )
-
-        with transaction.atomic():
-            doctor.save()
-            if schedules_input is not None:
-                doctor.schedules.all().delete()
-                if parsed_rows:
-                    DoctorAvailability.objects.bulk_create(parsed_rows)
-            summary = format_doctor_availability_summary(doctor)
-
-        active_schedules = [serialize_schedule(s) for s in doctor.schedules.filter(is_active=True)]
+        ok, res, code = apply_doctor_schedules(
+            doctor,
+            data.get('schedules'),
+            fee_raw=data.get('consultation_fee'),
+        )
+        if not ok:
+            return JsonResponse({'success': False, 'message': res}, status=code)
         return JsonResponse({
             'success': True,
             'message': 'Chamber availability schedule updated.',
-            'availability': summary,
-            'consultation_fee': str(doctor.consultation_fee),
-            'schedules': active_schedules,
+            **res,
         })
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
@@ -445,7 +523,7 @@ def doctor_schedule_view(request):
 
 @csrf_exempt
 def doctor_patient_history_view(request, patient_id):
-    """Return full longitudinal patient dossier for doctors: triage reports, documents, visits, labs, Rx, vitals."""
+    """Return full longitudinal patient dossier for doctors: triage reports, documents, visits, labs, Rx, vitals, adherence, billing."""
     if request.method == 'OPTIONS':
         return HttpResponse(status=200)
     if request.method != 'GET':
@@ -459,152 +537,7 @@ def doctor_patient_history_view(request, patient_id):
     if not patient:
         return JsonResponse({'success': False, 'message': 'Patient not found'}, status=404)
 
-    hp = getattr(patient, 'health_profile', None)
-    family = [
-        {
-            'id': fm.id,
-            'full_name': fm.full_name,
-            'relationship': fm.relationship,
-            'dob': fm.dob.isoformat() if fm.dob else None,
-            'gender': fm.gender,
-            'blood_group': fm.blood_group or '',
-            'allergies': fm.allergies or '',
-            'chronic_conditions': fm.chronic_conditions or '',
-        }
-        for fm in FamilyMember.objects.filter(primary_user=patient)
-    ]
-
-    triage_reports = [
-        {
-            'id': r.id,
-            'session_id': r.session_id,
-            'family_member_id': r.family_member_id,
-            'possible_condition': r.possible_condition,
-            'urgency': r.urgency,
-            'recommended_specialist': r.recommended_specialist or '',
-            'reasoning': r.reasoning or '',
-            'guidance': r.guidance or '',
-            'explanation': r.explanation or '',
-            'symptoms_listed': r.symptoms_listed or [],
-            'differential_diagnoses': r.differential_diagnoses or [],
-            'urgency_assessment': r.urgency_assessment or {},
-            'image_analysis': r.image_analysis,
-            'image_path': r.image_path,
-            'created_at': r.created_at.isoformat(),
-        }
-        for r in TriageReport.objects.filter(user=patient).order_by('-created_at')
-    ]
-
-    appointments = [
-        serialize_appointment(a, include_events=True, viewer_role='doctor')
-        for a in Appointment.objects.filter(user=patient)
-        .select_related('doctor', 'user')
-        .prefetch_related('invoices', 'events')
-        .order_by('-appointment_date')
-    ]
-
-    prescriptions = [
-        {
-            'id': p.id,
-            'prescription_code': p.prescription_code,
-            'doctor_id': p.doctor_id,
-            'doctor_name': p.doctor.doctor_name,
-            'doctor_specialization': p.doctor.specialization,
-            'appointment_id': p.appointment_id,
-            'diagnosis': p.diagnosis,
-            'clinical_notes': p.clinical_notes or '',
-            'medications': p.medications_data or [],
-            'advice': p.advice or '',
-            'follow_up_date': p.follow_up_date.isoformat() if p.follow_up_date else None,
-            'created_at': p.created_at.isoformat(),
-        }
-        for p in Prescription.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
-    ]
-
-    lab_orders = [
-        {
-            'id': lo.id,
-            'test_name': lo.test_name,
-            'category': lo.category,
-            'urgency': lo.urgency,
-            'status': lo.status,
-            'results_summary': lo.results_summary or '',
-            'abnormal_flag': lo.abnormal_flag,
-            'doctor_name': lo.doctor.doctor_name if lo.doctor else '',
-            'created_at': lo.created_at.isoformat(),
-        }
-        for lo in LabOrder.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
-    ]
-
-    documents = []
-    for doc in MedicalDocument.objects.filter(user=patient).order_by('-uploaded_at'):
-        clean_path = (doc.file_path or '').lstrip('/')
-        doc_url = f"/{clean_path}" if clean_path.startswith('uploads/') else f"/uploads/{clean_path}"
-        documents.append({
-            'id': doc.id,
-            'original_name': doc.original_name,
-            'document_type': doc.document_type,
-            'file_path': doc.file_path,
-            'url': doc_url,
-            'file_size': doc.file_size,
-            'mime_type': doc.mime_type,
-            'ai_analysis': doc.ai_analysis,
-            'uploaded_at': doc.uploaded_at.isoformat(),
-        })
-
-    vitals = [
-        {
-            'id': v.id,
-            'systolic': v.systolic,
-            'diastolic': v.diastolic,
-            'blood_glucose': v.blood_glucose,
-            'heart_rate': v.heart_rate,
-            'temperature': v.temperature,
-            'weight': v.weight,
-            'height': v.height,
-            'bmi': v.bmi,
-            'notes': v.notes or '',
-            'recorded_at': v.recorded_at.isoformat(),
-        }
-        for v in PatientVital.objects.filter(user=patient).order_by('-recorded_at')[:15]
-    ]
-
-    medications = [
-        {
-            'id': m.id,
-            'medicine_name': m.medicine_name,
-            'dosage': m.dosage or '',
-            'frequency': m.frequency,
-            'start_date': m.start_date.isoformat() if m.start_date else None,
-            'end_date': m.end_date.isoformat() if m.end_date else None,
-            'instructions': m.instructions or '',
-            'active': m.active,
-        }
-        for m in MedicationSchedule.objects.filter(user=patient).order_by('-active', '-created_at')
-    ]
-
-    return JsonResponse({
-        'success': True,
-        'patient': {
-            'id': patient.id,
-            'name': f"{patient.first_name} {patient.last_name}",
-            'email': patient.email,
-            'phone': patient.phone or '',
-            'dob': patient.dob.isoformat() if patient.dob else None,
-            'blood_group': hp.blood_group if hp and hp.blood_group else 'Not recorded',
-            'allergies': hp.allergies if hp and hp.allergies else 'None reported',
-            'chronic_conditions': hp.chronic_conditions if hp and hp.chronic_conditions else 'None reported',
-            'emergency_contact': hp.emergency_contact if hp and hp.emergency_contact else 'Not recorded',
-        },
-        'family_members': family,
-        'triage_reports': triage_reports,
-        'appointments': appointments,
-        'prescriptions': prescriptions,
-        'lab_orders': lab_orders,
-        'documents': documents,
-        'vitals': vitals,
-        'medications': medications,
-    })
+    return JsonResponse(build_patient_history_payload(patient, viewer_role='doctor'))
 
 
 
@@ -754,6 +687,9 @@ def doctor_patients_view(request):
         last_triage = TriageReport.objects.filter(user=p).order_by('-created_at').first()
         active_meds_count = MedicationSchedule.objects.filter(user=p, active=True).count()
         last_vital = PatientVital.objects.filter(user=p).order_by('-recorded_at').first()
+        appt_qs = Appointment.objects.filter(user=p)
+        appointments_count = appt_qs.count()
+        last_appt = appt_qs.order_by('-appointment_date').first()
 
         data.append({
             'id': p.id,
@@ -765,6 +701,8 @@ def doctor_patients_view(request):
             'allergies': hp.allergies if hp else 'None reported',
             'chronic_conditions': hp.chronic_conditions if hp else 'None reported',
             'active_medications_count': active_meds_count,
+            'appointments_count': appointments_count,
+            'last_visit_date': last_appt.appointment_date.isoformat() if last_appt else None,
             'last_triage_condition': last_triage.possible_condition if last_triage else None,
             'last_triage_urgency': last_triage.urgency if last_triage else None,
             'last_bp': f"{last_vital.systolic}/{last_vital.diastolic}" if last_vital and last_vital.systolic else None,

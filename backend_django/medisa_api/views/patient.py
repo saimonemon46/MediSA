@@ -6,7 +6,8 @@ import hmac
 import hashlib
 import base64
 import bcrypt
-from datetime import datetime
+from datetime import datetime, timedelta
+from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -21,6 +22,12 @@ from ..models import (
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
+from ..management.commands.import_doctors_csv import (
+    compute_external_key,
+    compute_realistic_fee,
+    parse_chamber_location,
+    parse_experience_years,
+)
 from ..appointment_service import (
     cancel_appointment,
     format_doctor_availability_summary,
@@ -45,6 +52,67 @@ from .helpers import (
     hash_password,
     normalize_frequency,
 )
+
+
+def _resolve_or_create_directory_doctor(raw):
+    """Resolve a CSV/FRAG doctor payload to an authoritative Django Doctor record."""
+    doctor_id = raw.get('doctor_id') or raw.get('id')
+    doctor_source = str(raw.get('doctor_source') or raw.get('source') or 'db').lower()
+    doctor_name = str(raw.get('doctor_name') or '').strip()
+    specialization = str(raw.get('specialization') or '').strip() or 'Medicine Specialist'
+    chamber_raw = str(raw.get('chamber') or raw.get('hospital') or raw.get('hospital_name') or '').strip()
+    location_raw = str(raw.get('city') or raw.get('location') or '').strip()
+    contact = str(raw.get('contact') or '').strip()
+    focus = str(raw.get('focus_areas') or raw.get('concentration') or '').strip()
+
+    if doctor_id is not None and doctor_source in ('db', 'django') and str(doctor_id).strip().isdigit():
+        doc = Doctor.objects.filter(id=int(str(doctor_id).strip())).first()
+        if doc:
+            return doc
+
+    if not doctor_name:
+        return None
+
+    ext_key = compute_external_key(doctor_name, chamber_raw, specialization)
+    doc = Doctor.objects.filter(external_key=ext_key).first()
+    if doc:
+        return doc
+
+    doc = Doctor.objects.filter(
+        doctor_name__iexact=doctor_name,
+        specialization__iexact=specialization,
+    ).first()
+    if doc:
+        return doc
+
+    doc = Doctor.objects.filter(doctor_name__iexact=doctor_name).first()
+    if doc:
+        return doc
+
+    hospital, area, city, loc_str = parse_chamber_location(chamber_raw, location_raw)
+    exp_years, exp_label = parse_experience_years(raw.get('experience') or raw.get('experience_years'))
+    fee = compute_realistic_fee(doctor_name, exp_years)
+
+    return Doctor.objects.create(
+        external_key=ext_key,
+        verification_tier='directory_unclaimed',
+        doctor_name=doctor_name[:150],
+        specialization=specialization[:100],
+        department=specialization[:100],
+        hospital=(hospital or chamber_raw or 'Private Chamber')[:150],
+        location=loc_str,
+        city=city,
+        area=area,
+        focus_areas=focus,
+        availability=str(raw.get('availability') or '').strip() or 'Chamber hours by appointment request',
+        education=str(raw.get('education') or '').strip()[:255] or None,
+        experience=exp_label or None,
+        experience_years=exp_years,
+        contact=contact[:100],
+        consultation_fee=fee,
+        bio=f"Specialist in {specialization}." + (f" Focus: {focus[:180]}" if focus else ''),
+        is_active=True,
+    )
 
 
 def dashboard_view(request):
@@ -102,13 +170,40 @@ def dashboard_view(request):
         if next_appt:
             next_appt_info = {
                 'id': next_appt.id,
+                'doctor_id': next_appt.doctor_id,
                 'doctor_name': next_appt.doctor.doctor_name,
                 'specialization': next_appt.doctor.specialization,
+                'hospital': next_appt.doctor.hospital or '',
                 'date': next_appt.appointment_date.isoformat(),
-                'status': next_appt.status
+                'status': next_appt.status,
+                'payment_status': next_appt.payment_status,
+                'fee_amount': str(next_appt.fee_amount),
+                'consultation_type': next_appt.consultation_type,
+                'can_pay': (
+                    next_appt.status in ('pending', 'confirmed', 'rescheduled')
+                    and next_appt.payment_status != 'paid'
+                    and not (next_appt.doctor.verification_tier == 'directory_unclaimed' and next_appt.status == 'pending')
+                ),
             }
 
-        # Unread notifications count
+        # Pending invoices & medication adherence summary
+        pending_inv_qs = Invoice.objects.filter(patient_id=user_id, status='pending')
+        pending_invoices_count = pending_inv_qs.count()
+        pending_invoices_amount = pending_inv_qs.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+
+        active_med_ids = list(
+            apply_family_filter(
+                MedicationSchedule.objects.filter(user_id=user_id, active=True),
+                family_member_id,
+            ).values_list('id', flat=True)
+        )
+        week_ago = timezone.localdate() - timedelta(days=7)
+        week_logs = MedicationLog.objects.filter(user_id=user_id, date__gte=week_ago, medication_id__in=active_med_ids)
+        total_doses = week_logs.count()
+        taken_doses = week_logs.filter(taken=True).count()
+        adherence_pct = round((taken_doses / total_doses) * 100, 1) if total_doses > 0 else 0.0
+
+        prescriptions_count = Prescription.objects.filter(patient_id=user_id).count()
         unread_notifs = Notification.objects.filter(user_id=user_id, is_read=False).count()
 
         return JsonResponse({
@@ -120,6 +215,10 @@ def dashboard_view(request):
             'recent_reports': recent_reports,
             'latest_vitals': vital_summary,
             'next_appointment': next_appt_info,
+            'pending_invoices_count': pending_invoices_count,
+            'pending_invoices_amount': str(Decimal(pending_invoices_amount).quantize(Decimal('0.01'))),
+            'adherence_percentage': adherence_pct,
+            'prescriptions_count': prescriptions_count,
             'unread_notifications': unread_notifs
         })
     except Exception as e:
@@ -144,7 +243,7 @@ def appointments_view(request):
         appts = apply_family_filter(
             Appointment.objects.filter(user_id=int(user_id)),
             family_member_id
-        ).select_related('doctor', 'user').prefetch_related('invoices', 'events').order_by('-appointment_date')
+        ).select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').order_by('-appointment_date')
         data = [serialize_appointment(a, include_events=True, viewer_role='patient') for a in appts]
         return JsonResponse({'success': True, 'appointments': data})
 
@@ -155,15 +254,8 @@ def appointments_view(request):
         if auth_err:
             return auth_err
         family_member_id = parse_family_member_id(request, data)
-        doctor_id = data.get('doctor_id')
-        doctor_source = str(data.get('doctor_source', 'db')).lower()
-        doctor_name = data.get('doctor_name', '').strip()
-        specialization = data.get('specialization', '').strip() or 'Medicine Specialist'
-        hospital = data.get('hospital', '').strip()
-        location = data.get('location', '').strip()
-        contact = data.get('contact', '').strip()
-        appt_date_raw = data.get('appointment_date', '').strip()
-        notes = data.get('notes', '').strip()
+        appt_date_raw = str(data.get('appointment_date', '')).strip()
+        notes = str(data.get('notes', '')).strip()
         consultation_type = str(data.get('consultation_type', 'in_person')).strip().lower()
         if consultation_type not in ('in_person', 'telemedicine'):
             consultation_type = 'in_person'
@@ -182,35 +274,17 @@ def appointments_view(request):
         except ValueError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=400)
 
-        resolved_doctor = None
-        # Only look up by integer PK when source is DB and doctor_id is strictly numeric
-        if doctor_id is not None and doctor_source in ('db', 'django') and str(doctor_id).strip().isdigit():
-            resolved_doctor = Doctor.objects.filter(id=int(str(doctor_id).strip())).first()
-
-        if not resolved_doctor and doctor_name:
-            resolved_doctor = Doctor.objects.filter(
-                doctor_name__iexact=doctor_name,
-                specialization__iexact=specialization
-            ).first()
-            if not resolved_doctor:
-                resolved_doctor = Doctor.objects.filter(doctor_name__iexact=doctor_name).first()
-
-            if not resolved_doctor:
-                resolved_doctor = Doctor.objects.create(
-                    doctor_name=doctor_name,
-                    specialization=specialization,
-                    hospital=hospital,
-                    location=location,
-                    availability=data.get('availability', '').strip() or 'Schedule by request',
-                    education=data.get('education', '').strip() or None,
-                    experience=data.get('experience', '').strip() or None,
-                    contact=contact,
-                    bio='Imported from the recommendation directory during appointment booking.',
-                    is_active=True
-                )
+        resolved_doctor = _resolve_or_create_directory_doctor(data)
 
         if not resolved_doctor:
             return JsonResponse({'success': False, 'message': 'Could not resolve doctor details.'}, status=400)
+
+        triage_report_id = None
+        raw_triage_id = data.get('triage_report_id')
+        if raw_triage_id is not None and str(raw_triage_id).strip().isdigit():
+            tr = TriageReport.objects.filter(id=int(str(raw_triage_id).strip()), user=patient).first()
+            if tr:
+                triage_report_id = tr.id
 
         if pay_now and resolved_doctor.verification_tier == 'directory_unclaimed':
             return JsonResponse({
@@ -231,6 +305,7 @@ def appointments_view(request):
                 user=patient,
                 family_member_id=family_member_id,
                 doctor=resolved_doctor,
+                triage_report_id=triage_report_id,
                 appointment_date=parsed_dt,
                 consultation_type=consultation_type,
                 duration_mins=slot_duration,
@@ -289,7 +364,7 @@ def appointments_view(request):
                     link='/doctor/appointments'
                 )
 
-        appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+        appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
         return JsonResponse({
             'success': True,
             'appointment_id': appt.id,
@@ -304,7 +379,7 @@ def appointments_view(request):
         if not appt_id:
             return JsonResponse({'success': False, 'message': 'id is required'}, status=400)
 
-        appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+        appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').first()
         if not appt:
             return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
 
@@ -325,7 +400,7 @@ def appointments_view(request):
             )
             if not ok:
                 return JsonResponse({'success': False, 'message': msg}, status=code)
-            appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
             return JsonResponse({
                 'success': True,
                 'message': msg,
@@ -348,7 +423,7 @@ def appointments_view(request):
             )
             if not ok:
                 return JsonResponse({'success': False, 'message': msg}, status=code)
-            appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
             return JsonResponse({
                 'success': True,
                 'message': msg,
@@ -363,7 +438,7 @@ def appointments_view(request):
             )
             if not ok:
                 return JsonResponse({'success': False, 'message': msg}, status=code)
-            appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
             return JsonResponse({
                 'success': True,
                 'message': msg,
@@ -402,7 +477,7 @@ def appointments_view(request):
                 link='/appointments'
             )
 
-        appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+        appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
         return JsonResponse({'success': True, 'appointment': serialize_appointment(appt, include_events=True, viewer_role=actor_role)})
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
@@ -415,7 +490,7 @@ def appointment_pay_view(request, appt_id):
     if request.method not in ('POST', 'PUT'):
         return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
-    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').first()
     if not appt:
         return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
 
@@ -435,7 +510,7 @@ def appointment_pay_view(request, appt_id):
     if not ok:
         return JsonResponse({'success': False, 'message': msg}, status=code)
 
-    appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+    appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
     return JsonResponse({
         'success': True,
         'message': msg,
@@ -452,7 +527,7 @@ def appointment_reschedule_view(request, appt_id):
     if request.method not in ('POST', 'PUT'):
         return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
-    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').first()
     if not appt:
         return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
 
@@ -478,7 +553,7 @@ def appointment_reschedule_view(request, appt_id):
     if not ok:
         return JsonResponse({'success': False, 'message': msg}, status=code)
 
-    appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+    appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
     return JsonResponse({
         'success': True,
         'message': msg,
@@ -493,7 +568,7 @@ def appointment_cancel_view(request, appt_id):
     if request.method not in ('POST', 'PUT'):
         return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
-    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').first()
     if not appt:
         return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
 
@@ -513,7 +588,7 @@ def appointment_cancel_view(request, appt_id):
     if not ok:
         return JsonResponse({'success': False, 'message': msg}, status=code)
 
-    appt = Appointment.objects.select_related('doctor', 'user').prefetch_related('invoices', 'events').get(pk=appt.pk)
+    appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
     return JsonResponse({
         'success': True,
         'message': msg,
@@ -535,7 +610,7 @@ def appointment_history_view(request, appt_id):
     if request.method != 'GET':
         return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
-    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user').prefetch_related('invoices', 'events').first()
+    appt = Appointment.objects.filter(id=int(appt_id)).select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').first()
     if not appt:
         return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
 
@@ -1067,6 +1142,35 @@ def sessions_view(request):
 
 
 
+def _serialize_directory_doctor(d):
+    active_scheds = [serialize_schedule(s) for s in d.schedules.all() if s.is_active]
+    focus_list = [x.strip() for x in (d.focus_areas or '').split(',') if x.strip()][:8]
+    return {
+        'id': d.id,
+        'doctor_name': d.doctor_name,
+        'specialization': d.specialization,
+        'department': d.department or d.specialization,
+        'hospital': d.hospital or '',
+        'location': d.location or '',
+        'city': d.city or '',
+        'area': d.area or '',
+        'focus_areas': d.focus_areas or '',
+        'focus_areas_list': focus_list,
+        'verification_tier': d.verification_tier,
+        'availability': d.availability or '',
+        'education': d.education or '',
+        'experience': d.experience or '',
+        'experience_years': d.experience_years,
+        'contact': d.contact or '',
+        'bio': d.bio or '',
+        'consultation_fee': str(d.consultation_fee),
+        'license_number': d.license_number or '',
+        'has_portal_account': bool(d.user_id),
+        'has_structured_schedule': bool(active_scheds),
+        'schedules': active_scheds,
+    }
+
+
 def doctors_view(request):
     if request.method == 'OPTIONS':
         return HttpResponse(status=200)
@@ -1076,6 +1180,8 @@ def doctors_view(request):
     q = request.GET.get('search', '').strip()
     tier = request.GET.get('tier', 'all').strip().lower()
     ids_raw = request.GET.get('ids', '').strip()
+    sort_by = request.GET.get('sort', 'recommended').strip().lower()
+    has_schedule = str(request.GET.get('has_schedule', '')).strip().lower() in ('1', 'true', 'yes')
 
     try:
         page = max(1, int(request.GET.get('page', 1)))
@@ -1088,6 +1194,7 @@ def doctors_view(request):
 
     base_qs = Doctor.objects.filter(is_active=True)
     verified_count = base_qs.filter(verification_tier='verified_partner').count()
+    claimed_count = base_qs.filter(verification_tier='claimed').count()
     directory_count = base_qs.filter(verification_tier='directory_unclaimed').count()
 
     qs = base_qs.annotate(
@@ -1116,37 +1223,39 @@ def doctors_view(request):
             | Q(focus_areas__icontains=q)
             | Q(hospital__icontains=q)
         )
+    if has_schedule:
+        qs = qs.filter(schedules__is_active=True).distinct()
+
+    if sort_by == 'experience':
+        order_fields = ('-experience_years', 'tier_rank', 'doctor_name')
+    elif sort_by == 'fee_asc':
+        order_fields = ('consultation_fee', 'tier_rank', 'doctor_name')
+    elif sort_by == 'fee_desc':
+        order_fields = ('-consultation_fee', 'tier_rank', 'doctor_name')
+    else:
+        order_fields = ('tier_rank', '-experience_years', 'doctor_name')
 
     total = qs.count()
     total_pages = max(1, (total + page_size - 1) // page_size)
     offset = (page - 1) * page_size
 
-    page_qs = qs.order_by('tier_rank', '-experience_years', 'doctor_name').prefetch_related('schedules')[offset:offset + page_size]
+    page_qs = qs.order_by(*order_fields).prefetch_related('schedules')[offset:offset + page_size]
+    doctors = [_serialize_directory_doctor(d) for d in page_qs]
 
-    doctors = []
-    for d in page_qs:
-        active_scheds = [serialize_schedule(s) for s in d.schedules.all() if s.is_active]
-        doctors.append({
-            'id': d.id,
-            'doctor_name': d.doctor_name,
-            'specialization': d.specialization,
-            'hospital': d.hospital or '',
-            'location': d.location or '',
-            'city': d.city or '',
-            'area': d.area or '',
-            'focus_areas': d.focus_areas or '',
-            'verification_tier': d.verification_tier,
-            'availability': d.availability or '',
-            'education': d.education or '',
-            'experience': d.experience or '',
-            'experience_years': d.experience_years,
-            'contact': d.contact or '',
-            'bio': d.bio or '',
-            'consultation_fee': str(d.consultation_fee),
-            'license_number': d.license_number or '',
-            'has_structured_schedule': bool(active_scheds),
-            'schedules': active_scheds,
-        })
+    top_cities = list(
+        base_qs.exclude(city__isnull=True)
+        .exclude(city='')
+        .values('city')
+        .annotate(cnt=Count('id'))
+        .order_by('-cnt')[:8]
+    )
+    top_specialties = list(
+        base_qs.exclude(specialization__isnull=True)
+        .exclude(specialization='')
+        .values('specialization')
+        .annotate(cnt=Count('id'))
+        .order_by('-cnt')[:12]
+    )
 
     return JsonResponse({
         'success': True,
@@ -1156,6 +1265,126 @@ def doctors_view(request):
         'page_size': page_size,
         'total_pages': total_pages,
         'verified_count': verified_count,
+        'claimed_count': claimed_count,
         'directory_count': directory_count,
+        'top_cities': [{'name': c['city'], 'count': c['cnt']} for c in top_cities],
+        'top_specialties': [{'name': s['specialization'], 'count': s['cnt']} for s in top_specialties],
     })
+
+
+@csrf_exempt
+def doctor_detail_view(request, doctor_id):
+    """Return full individual specialist profile and live chamber availability slots."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    doctor = (
+        Doctor.objects.filter(id=int(doctor_id), is_active=True)
+        .select_related('user')
+        .prefetch_related('schedules')
+        .first()
+    )
+    if not doctor:
+        return JsonResponse({'success': False, 'message': 'Doctor not found'}, status=404)
+
+    try:
+        target_date = parse_date_param(request.GET.get('date'))
+    except ValueError:
+        return JsonResponse({'success': False, 'message': 'Invalid date format (expected YYYY-MM-DD)'}, status=400)
+
+    slots_payload = get_doctor_slots_for_date(doctor, target_date)
+    completed_consultations = Appointment.objects.filter(doctor=doctor, status='completed').count()
+
+    doc_payload = _serialize_directory_doctor(doctor)
+    doc_payload['completed_consultations'] = completed_consultations
+    doc_payload['availability_summary'] = slots_payload['availability_summary']
+
+    return JsonResponse({
+        'success': True,
+        'doctor': doc_payload,
+        'date': slots_payload['date'],
+        'day_name': slots_payload['day_name'],
+        'has_structured_schedule': slots_payload['has_structured_schedule'],
+        'schedules': slots_payload['schedules'],
+        'slots': slots_payload['slots'],
+        'open_slots_count': slots_payload['open_slots_count'],
+        'next_available_dates': slots_payload['next_available_dates'],
+    })
+
+
+@csrf_exempt
+def doctors_resolve_view(request):
+    """Batch-resolve FRAG/CSV doctor recommendations into real Django Doctor DB records with profile IDs."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    data = get_request_data(request)
+    raw_list = data.get('doctors')
+    if not isinstance(raw_list, list):
+        return JsonResponse({'success': False, 'message': 'doctors list is required'}, status=400)
+
+    resolved_list = []
+    for raw in raw_list[:50]:
+        if not isinstance(raw, dict):
+            continue
+        doc = _resolve_or_create_directory_doctor({**raw, 'doctor_source': 'csv'})
+        if not doc:
+            continue
+        doc_with_scheds = Doctor.objects.prefetch_related('schedules').get(pk=doc.pk)
+        serialized = _serialize_directory_doctor(doc_with_scheds)
+        serialized['source'] = 'db'
+        if raw.get('match_score') is not None:
+            serialized['match_score'] = raw.get('match_score')
+        if raw.get('match_reason'):
+            serialized['match_reason'] = raw.get('match_reason')
+        resolved_list.append(serialized)
+
+    return JsonResponse({'success': True, 'doctors': resolved_list})
+
+
+@csrf_exempt
+def patient_prescriptions_view(request):
+    """Return all digital prescriptions (E-Rx) issued to a specific patient."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    user_id = request.GET.get('user_id')
+    if not user_id or not str(user_id).strip().isdigit():
+        return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+
+    auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+    if auth_err:
+        return auth_err
+
+    qs = (
+        Prescription.objects.filter(patient_id=int(user_id))
+        .select_related('doctor')
+        .order_by('-created_at')
+    )
+    items = [
+        {
+            'id': p.id,
+            'prescription_code': p.prescription_code,
+            'doctor_id': p.doctor_id,
+            'doctor_name': p.doctor.doctor_name,
+            'doctor_specialization': p.doctor.specialization,
+            'doctor_hospital': p.doctor.hospital or '',
+            'doctor_license': p.doctor.license_number or '',
+            'appointment_id': p.appointment_id,
+            'diagnosis': p.diagnosis,
+            'clinical_notes': p.clinical_notes or '',
+            'medications': p.medications_data or [],
+            'advice': p.advice or '',
+            'follow_up_date': p.follow_up_date.isoformat() if p.follow_up_date else None,
+            'created_at': p.created_at.isoformat(),
+        }
+        for p in qs[:50]
+    ]
+    return JsonResponse({'success': True, 'prescriptions': items})
 

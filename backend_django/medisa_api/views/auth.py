@@ -6,7 +6,8 @@ import hmac
 import hashlib
 import base64
 import bcrypt
-from datetime import datetime
+from datetime import datetime, time as dt_time
+from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.utils import timezone
 from django.db.models import Count, Sum, Q
@@ -14,12 +15,13 @@ from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from ..models import (
-    User, HealthProfile, Doctor, SymptomSession,
+    User, HealthProfile, Doctor, DoctorAvailability, SymptomSession,
     TriageReport, Appointment, MedicalDocument, MedicationSchedule,
     Notification, PatientVital, Prescription, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
+from ..appointment_service import format_doctor_availability_summary
 from .helpers import (
     issue_auth_token,
     verify_auth_token,
@@ -78,7 +80,8 @@ def login_view(request):
                 'specialization': doctor.specialization,
                 'hospital': doctor.hospital or '',
                 'license_number': doctor.license_number or '',
-                'consultation_fee': str(doctor.consultation_fee)
+                'consultation_fee': str(doctor.consultation_fee),
+                'verification_tier': doctor.verification_tier,
             }
 
         return JsonResponse(resp)
@@ -128,25 +131,79 @@ def register_view(request):
 
         doctor_info = None
         if role == 'doctor':
-            specialization = data.get('specialization', 'General Medicine')
-            hospital = data.get('hospital', 'Dhaka Medical College Hospital')
-            license_number = data.get('license_number', f'BMDC-{uuid.uuid4().hex[:6].upper()}')
-            doctor = Doctor.objects.create(
-                user=user,
-                doctor_name=f"Dr. {first_name} {last_name}",
-                specialization=specialization,
-                hospital=hospital,
-                license_number=license_number,
-                contact=phone or '+8801700000000',
-                bio=f"Specialist in {specialization} at {hospital}.",
-                is_active=True
-            )
+            claim_doctor_id = data.get('claim_doctor_id')
+            doctor = None
+            if claim_doctor_id and str(claim_doctor_id).strip().isdigit():
+                candidate = Doctor.objects.filter(
+                    id=int(str(claim_doctor_id).strip()),
+                    user__isnull=True,
+                ).first()
+                if candidate:
+                    doctor = candidate
+                    doctor.user = user
+                    doctor.verification_tier = 'claimed'
+                    doctor.is_active = True
+                    if phone:
+                        doctor.contact = phone
+                    if data.get('license_number') and str(data.get('license_number')).strip():
+                        doctor.license_number = str(data.get('license_number')).strip()
+                    elif not doctor.license_number:
+                        doctor.license_number = f'BMDC-{uuid.uuid4().hex[:6].upper()}'
+                    if data.get('consultation_fee') not in (None, ''):
+                        try:
+                            doctor.consultation_fee = Decimal(str(data['consultation_fee'])).quantize(Decimal('0.01'))
+                        except (InvalidOperation, ValueError):
+                            pass
+                    doctor.save()
+
+            if not doctor:
+                specialization = (data.get('specialization') or 'General Medicine').strip() or 'General Medicine'
+                hospital = (data.get('hospital') or 'Dhaka Medical College Hospital').strip() or 'Dhaka Medical College Hospital'
+                city = (data.get('city') or 'Dhaka').strip() or 'Dhaka'
+                license_number = (data.get('license_number') or f'BMDC-{uuid.uuid4().hex[:6].upper()}').strip()
+                try:
+                    fee_val = Decimal(str(data.get('consultation_fee') or '800.00')).quantize(Decimal('0.01'))
+                except (InvalidOperation, ValueError):
+                    fee_val = Decimal('800.00')
+                doctor = Doctor.objects.create(
+                    user=user,
+                    verification_tier='claimed',
+                    doctor_name=f"Dr. {first_name} {last_name}",
+                    specialization=specialization,
+                    department=specialization,
+                    hospital=hospital,
+                    city=city,
+                    location=city,
+                    license_number=license_number,
+                    consultation_fee=fee_val,
+                    contact=phone or '+8801700000000',
+                    bio=f"Specialist in {specialization} at {hospital}.",
+                    is_active=True
+                )
+
+            if not doctor.schedules.filter(is_active=True).exists():
+                for day in (6, 0, 1, 2, 3):
+                    DoctorAvailability.objects.get_or_create(
+                        doctor=doctor,
+                        day_of_week=day,
+                        start_time=dt_time(17, 0),
+                        defaults={
+                            'end_time': dt_time(20, 0),
+                            'slot_duration_mins': 30,
+                            'chamber_name': doctor.hospital or 'Main Chamber',
+                            'is_active': True,
+                        },
+                    )
+                format_doctor_availability_summary(doctor)
+
             doctor_info = {
                 'id': doctor.id,
                 'doctor_name': doctor.doctor_name,
                 'specialization': doctor.specialization,
-                'hospital': doctor.hospital,
-                'license_number': doctor.license_number
+                'hospital': doctor.hospital or '',
+                'license_number': doctor.license_number or '',
+                'consultation_fee': str(doctor.consultation_fee),
+                'verification_tier': doctor.verification_tier,
             }
 
         # Welcome notification

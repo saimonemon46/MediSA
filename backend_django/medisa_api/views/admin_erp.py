@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import uuid
@@ -7,6 +8,7 @@ import hashlib
 import base64
 import bcrypt
 from datetime import datetime, time as dt_time
+from decimal import Decimal
 from django.conf import settings
 from django.utils import timezone
 from django.db.models import Case, Count, IntegerField, Sum, Q, Value, When
@@ -20,7 +22,19 @@ from ..models import (
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
-from ..appointment_service import format_doctor_availability_summary
+from ..appointment_service import (
+    build_patient_history_payload,
+    cancel_appointment,
+    confirm_appointment,
+    format_doctor_availability_summary,
+    parse_appointment_datetime,
+    pay_appointment_fee,
+    record_appointment_event,
+    reschedule_appointment,
+    serialize_appointment,
+    serialize_schedule,
+)
+from .doctor import apply_doctor_schedules
 from .helpers import (
     issue_auth_token,
     verify_auth_token,
@@ -32,6 +46,43 @@ from .helpers import (
     hash_password,
     normalize_frequency,
 )
+
+
+def _provision_doctor_portal_user(doctor, portal_email='', portal_password=''):
+    """Create and attach a User(role='doctor') portal account for a Doctor if none exists."""
+    if doctor.user_id:
+        return doctor.user, None
+
+    raw_email = (portal_email or '').strip()
+    if raw_email:
+        if User.objects.filter(email__iexact=raw_email).exists():
+            return None, f"Email {raw_email} is already registered to another user."
+        email = raw_email
+    else:
+        slug = re.sub(r'[^a-z0-9]+', '.', doctor.doctor_name.lower()).strip('.')
+        slug = re.sub(r'^dr\.?', '', slug).strip('.') or f'doctor.{doctor.id}'
+        candidate = f"{slug}@medisa.com"
+        if User.objects.filter(email__iexact=candidate).exists():
+            candidate = f"{slug}.{doctor.id}@medisa.com"
+        email = candidate
+
+    parts = [p for p in doctor.doctor_name.replace('Dr.', '').replace('Prof.', '').split() if p]
+    first_name = (parts[0] if parts else 'Doctor')[:100]
+    last_name = (' '.join(parts[1:]) if len(parts) > 1 else 'Specialist')[:100]
+    pwd = (portal_password or '').strip() or 'password123'
+
+    user = User.objects.create(
+        first_name=first_name,
+        last_name=last_name,
+        email=email,
+        phone=doctor.contact or '',
+        password_hash=hash_password(pwd),
+        role='doctor',
+    )
+    HealthProfile.objects.get_or_create(user=user)
+    doctor.user = user
+    doctor.save(update_fields=['user'])
+    return user, None
 
 
 @csrf_exempt
@@ -47,18 +98,37 @@ def admin_overview_view(request):
     total_patients = User.objects.filter(role='patient').count()
     total_doctors = Doctor.objects.count()
     active_doctors = Doctor.objects.filter(is_active=True).count()
+    verified_doctors = Doctor.objects.filter(is_active=True, verification_tier='verified_partner').count()
+    claimed_doctors = Doctor.objects.filter(is_active=True, verification_tier='claimed').count()
+    directory_doctors = Doctor.objects.filter(is_active=True, verification_tier='directory_unclaimed').count()
+
     total_appointments = Appointment.objects.count()
+    pending_appointments = Appointment.objects.filter(status='pending').count()
+    unclaimed_slot_requests = Appointment.objects.filter(
+        status='pending',
+        doctor__verification_tier='directory_unclaimed',
+    ).count()
+    confirmed_appointments = Appointment.objects.filter(status__in=('confirmed', 'rescheduled')).count()
+    completed_appointments = Appointment.objects.filter(status='completed').count()
+
     total_triages = TriageReport.objects.count()
     urgent_triages = TriageReport.objects.filter(urgency__in=['high', 'urgent']).count()
 
-    # Hospital bed capacity
-    departments = HospitalDepartment.objects.all()
-    total_beds = sum(d.total_beds for d in departments) or 100
-    occupied_beds = sum(d.occupied_beds for d in departments) or 42
-    occupancy_rate = round((occupied_beds / total_beds) * 100, 1) if total_beds else 0
+    # Hospital bed capacity (honest totals from DB, 0 when unconfigured)
+    departments = list(HospitalDepartment.objects.all())
+    total_beds = sum(d.total_beds for d in departments)
+    occupied_beds = sum(d.occupied_beds for d in departments)
+    occupancy_rate = round((occupied_beds / total_beds) * 100, 1) if total_beds else 0.0
 
-    # Revenue
-    revenue_total = Invoice.objects.filter(status='paid').aggregate(total=Sum('amount'))['total'] or 74500.00
+    # Honest net paid revenue (collected minus refunds) and total refunded
+    paid_agg = Invoice.objects.filter(status__in=['paid', 'partially_refunded']).aggregate(
+        gross=Sum('amount'),
+        refunds=Sum('refund_amount'),
+    )
+    gross_paid = paid_agg['gross'] or Decimal('0.00')
+    partial_refunds = paid_agg['refunds'] or Decimal('0.00')
+    net_revenue = max(Decimal('0.00'), gross_paid - partial_refunds)
+    total_refunded = Invoice.objects.aggregate(total=Sum('refund_amount'))['total'] or Decimal('0.00')
 
     # Recent Audit Logs
     audit_logs = [
@@ -77,13 +147,21 @@ def admin_overview_view(request):
             'total_patients': total_patients,
             'total_doctors': total_doctors,
             'active_doctors': active_doctors,
+            'verified_doctors': verified_doctors,
+            'claimed_doctors': claimed_doctors,
+            'directory_doctors': directory_doctors,
             'total_appointments': total_appointments,
+            'pending_appointments': pending_appointments,
+            'unclaimed_slot_requests': unclaimed_slot_requests,
+            'confirmed_appointments': confirmed_appointments,
+            'completed_appointments': completed_appointments,
             'total_triages': total_triages,
             'urgent_triages': urgent_triages,
             'total_beds': total_beds,
             'occupied_beds': occupied_beds,
             'bed_occupancy_rate': occupancy_rate,
-            'total_revenue_bdt': float(revenue_total)
+            'total_revenue_bdt': float(net_revenue),
+            'total_refunded_bdt': float(total_refunded),
         },
         'audit_logs': audit_logs
     })
@@ -92,7 +170,7 @@ def admin_overview_view(request):
 
 @csrf_exempt
 def admin_doctors_view(request):
-    """Admin doctor management: Onboarding, verification, and active status toggle."""
+    """Admin doctor management: Onboarding, verification, schedules, portal accounts, and active toggle."""
     if request.method == 'OPTIONS':
         return HttpResponse(status=200)
 
@@ -113,6 +191,7 @@ def admin_doctors_view(request):
             page_size = 25
 
         verified_count = Doctor.objects.filter(verification_tier='verified_partner').count()
+        claimed_count = Doctor.objects.filter(verification_tier='claimed').count()
         directory_count = Doctor.objects.filter(verification_tier='directory_unclaimed').count()
 
         qs = Doctor.objects.all().annotate(
@@ -136,12 +215,18 @@ def admin_doctors_view(request):
         total = qs.count()
         total_pages = max(1, (total + page_size - 1) // page_size)
         offset = (page - 1) * page_size
-        doctors = qs.order_by('tier_rank', '-created_at')[offset:offset + page_size]
+        doctors = (
+            qs.order_by('tier_rank', '-created_at')
+            .select_related('user')
+            .prefetch_related('schedules')[offset:offset + page_size]
+        )
 
         data = [
             {
                 'id': d.id,
                 'user_id': d.user.id if d.user else None,
+                'has_portal_account': bool(d.user_id),
+                'portal_email': d.user.email if d.user else '',
                 'doctor_name': d.doctor_name,
                 'specialization': d.specialization,
                 'department': d.department or d.specialization,
@@ -153,6 +238,7 @@ def admin_doctors_view(request):
                 'contact': d.contact or '',
                 'experience': d.experience or '10+ years',
                 'availability': d.availability or '',
+                'schedules': [serialize_schedule(s) for s in d.schedules.all() if s.is_active],
                 'is_active': d.is_active,
                 'created_at': d.created_at.isoformat()
             }
@@ -166,6 +252,7 @@ def admin_doctors_view(request):
             'page_size': page_size,
             'total_pages': total_pages,
             'verified_count': verified_count,
+            'claimed_count': claimed_count,
             'directory_count': directory_count,
         })
 
@@ -173,11 +260,32 @@ def admin_doctors_view(request):
         data = get_request_data(request)
         doc_id = data.get('id')
         action = str(data.get('action') or '').strip().lower()
+        create_portal = str(data.get('create_portal_account', '')).strip().lower() in ('1', 'true', 'yes') or data.get('create_portal_account') is True
+
         if doc_id:
-            # Update or verify existing doctor
-            doc = Doctor.objects.filter(id=int(doc_id)).first()
+            doc = Doctor.objects.filter(id=int(doc_id)).select_related('user').first()
             if not doc:
                 return JsonResponse({'success': False, 'message': 'Doctor not found'}, status=404)
+
+            if action == 'update_schedule':
+                ok, res, code = apply_doctor_schedules(
+                    doc,
+                    data.get('schedules'),
+                    fee_raw=data.get('consultation_fee'),
+                )
+                if not ok:
+                    return JsonResponse({'success': False, 'message': res}, status=code)
+                AuditLog.objects.create(
+                    action='ADMIN_DOCTOR_SCHEDULE_UPDATED',
+                    actor='Hospital Admin',
+                    details=f"Updated schedule & fee (৳{doc.consultation_fee}) for {doc.doctor_name}.",
+                )
+                return JsonResponse({
+                    'success': True,
+                    'message': f"Updated schedule & fee for {doc.doctor_name}.",
+                    **res,
+                })
+
             if action == 'verify':
                 doc.verification_tier = 'verified_partner'
                 doc.is_active = True
@@ -208,6 +316,19 @@ def admin_doctors_view(request):
                     )
                 format_doctor_availability_summary(doc)
 
+            portal_email_created = ''
+            if create_portal and not doc.user_id:
+                portal_u, portal_err = _provision_doctor_portal_user(
+                    doc,
+                    portal_email=data.get('portal_email', ''),
+                    portal_password=data.get('portal_password', ''),
+                )
+                if portal_err:
+                    return JsonResponse({'success': False, 'message': portal_err}, status=400)
+                portal_email_created = portal_u.email
+            elif doc.user:
+                portal_email_created = doc.user.email
+
             AuditLog.objects.create(
                 action='DOCTOR_VERIFIED' if action == 'verify' else 'DOCTOR_PROFILE_UPDATED',
                 actor='Hospital Admin',
@@ -217,6 +338,7 @@ def admin_doctors_view(request):
                 'success': True,
                 'message': f'Doctor #{doc_id} {"verified & onboarded" if action == "verify" else "updated"}',
                 'verification_tier': doc.verification_tier,
+                'portal_email': portal_email_created,
             })
 
         # Onboard new doctor
@@ -241,13 +363,41 @@ def admin_doctors_view(request):
             bio=data.get('bio', f'Specialist in {spec}.'),
             is_active=True
         )
+        for day in (6, 0, 1, 2, 3):
+            DoctorAvailability.objects.get_or_create(
+                doctor=new_doc,
+                day_of_week=day,
+                start_time=dt_time(17, 0),
+                defaults={
+                    'end_time': dt_time(20, 0),
+                    'slot_duration_mins': 30,
+                    'chamber_name': new_doc.hospital or 'Main Chamber',
+                    'is_active': True,
+                },
+            )
+        format_doctor_availability_summary(new_doc)
+
+        portal_email_created = ''
+        if create_portal:
+            portal_u, portal_err = _provision_doctor_portal_user(
+                new_doc,
+                portal_email=data.get('portal_email', ''),
+                portal_password=data.get('portal_password', ''),
+            )
+            if portal_err:
+                return JsonResponse({'success': False, 'message': portal_err}, status=400)
+            portal_email_created = portal_u.email
 
         AuditLog.objects.create(
             action='DOCTOR_ONBOARDED',
             actor='Hospital Admin',
             details=f"Onboarded new physician: {new_doc.doctor_name} ({new_doc.specialization})."
         )
-        return JsonResponse({'success': True, 'doctor_id': new_doc.id})
+        return JsonResponse({
+            'success': True,
+            'doctor_id': new_doc.id,
+            'portal_email': portal_email_created,
+        })
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
@@ -391,4 +541,359 @@ def admin_analytics_view(request):
         },
         'hospital_nodes': hospital_nodes
     })
+
+
+@csrf_exempt
+def admin_appointments_view(request):
+    """Hospital-wide appointments & directory slot request dispatch desk for Admins."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+
+    auth_err = require_auth_if_enabled(request, allowed_roles=['admin'])
+    if auth_err:
+        return auth_err
+
+    if request.method == 'GET':
+        status = request.GET.get('status', 'all').strip().lower()
+        payment_status = request.GET.get('payment_status', 'all').strip().lower()
+        tier = request.GET.get('tier', 'all').strip().lower()
+        q = request.GET.get('search', '').strip()
+
+        try:
+            page = max(1, int(request.GET.get('page', 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(100, max(1, int(request.GET.get('page_size', 25))))
+        except (TypeError, ValueError):
+            page_size = 25
+
+        all_qs = Appointment.objects.all()
+        paid_agg = Invoice.objects.filter(status__in=['paid', 'partially_refunded']).aggregate(
+            gross=Sum('amount'),
+            refunds=Sum('refund_amount'),
+        )
+        paid_rev = max(Decimal('0.00'), (paid_agg['gross'] or Decimal('0.00')) - (paid_agg['refunds'] or Decimal('0.00')))
+        pending_rev = Invoice.objects.filter(status='pending').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        refunded_tot = Invoice.objects.aggregate(total=Sum('refund_amount'))['total'] or Decimal('0.00')
+
+        summary = {
+            'total': all_qs.count(),
+            'pending': all_qs.filter(status='pending').count(),
+            'unclaimed_requests': all_qs.filter(status='pending', doctor__verification_tier='directory_unclaimed').count(),
+            'confirmed': all_qs.filter(status='confirmed').count(),
+            'rescheduled': all_qs.filter(status='rescheduled').count(),
+            'completed': all_qs.filter(status='completed').count(),
+            'cancelled': all_qs.filter(status__in=('cancelled', 'no_show')).count(),
+            'paid_revenue_bdt': float(paid_rev),
+            'pending_revenue_bdt': float(pending_rev),
+            'refunded_bdt': float(refunded_tot),
+        }
+
+        qs = (
+            all_qs.select_related('doctor', 'user', 'family_member', 'triage_report')
+            .prefetch_related('invoices', 'events')
+            .order_by('-appointment_date', '-created_at')
+        )
+        if status and status != 'all':
+            if status == 'requests':
+                qs = qs.filter(status='pending', doctor__verification_tier='directory_unclaimed')
+            else:
+                qs = qs.filter(status=status)
+        if payment_status and payment_status != 'all':
+            qs = qs.filter(payment_status=payment_status)
+        if tier in ('verified_partner', 'claimed', 'directory_unclaimed'):
+            qs = qs.filter(doctor__verification_tier=tier)
+        if q:
+            qs = qs.filter(
+                Q(user__first_name__icontains=q)
+                | Q(user__last_name__icontains=q)
+                | Q(user__email__icontains=q)
+                | Q(doctor__doctor_name__icontains=q)
+                | Q(doctor__specialization__icontains=q)
+                | Q(doctor__hospital__icontains=q)
+            )
+
+        total = qs.count()
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        offset = (page - 1) * page_size
+        items = [serialize_appointment(a, include_events=True, viewer_role='admin') for a in qs[offset:offset + page_size]]
+
+        return JsonResponse({
+            'success': True,
+            'appointments': items,
+            'summary': summary,
+            'total': total,
+            'page': page,
+            'page_size': page_size,
+            'total_pages': total_pages,
+        })
+
+    if request.method in ('POST', 'PUT'):
+        data = get_request_data(request)
+        appt_id = data.get('id')
+        if not appt_id:
+            return JsonResponse({'success': False, 'message': 'Appointment id is required'}, status=400)
+
+        appt = (
+            Appointment.objects.filter(id=int(appt_id))
+            .select_related('doctor', 'user', 'family_member', 'triage_report')
+            .prefetch_related('invoices', 'events')
+            .first()
+        )
+        if not appt:
+            return JsonResponse({'success': False, 'message': 'Appointment not found'}, status=404)
+
+        action = str(data.get('action') or '').strip().lower()
+        status = str(data.get('status') or '').strip().lower()
+
+        if action == 'confirm':
+            raw_dt = data.get('appointment_date') or data.get('new_date')
+            new_dt = None
+            if raw_dt:
+                try:
+                    new_dt = parse_appointment_datetime(raw_dt)
+                except ValueError as exc:
+                    return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+            ok, msg, code = confirm_appointment(
+                appt,
+                actor_role='admin',
+                actor_name='Hospital Admin',
+                new_dt=new_dt,
+                fee_amount=data.get('fee_amount'),
+                note=data.get('note', ''),
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role='admin'),
+            })
+
+        if action == 'reschedule':
+            try:
+                new_dt = parse_appointment_datetime(data.get('appointment_date') or data.get('new_date'))
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+            ok, msg, code = reschedule_appointment(
+                appt,
+                new_dt,
+                actor_role='admin',
+                actor_name='Hospital Admin',
+                reason=data.get('reason', ''),
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role='admin'),
+            })
+
+        if action == 'cancel' or (not action and status == 'cancelled'):
+            ok, msg, code, policy = cancel_appointment(
+                appt,
+                actor_role='admin',
+                actor_name='Hospital Admin',
+                reason=data.get('reason') or data.get('cancellation_reason', ''),
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'refund': {
+                    'eligible': policy['eligible'],
+                    'refund_percent': policy['refund_percent'],
+                    'refund_amount': str(policy['refund_amount']),
+                    'refund_status': policy['refund_status'],
+                    'policy_note': policy['policy_note'],
+                },
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role='admin'),
+            })
+
+        if action in ('pay', 'collect_payment'):
+            ok, msg, code, paid_inv = pay_appointment_fee(
+                appt,
+                payment_method=data.get('payment_method', 'Cash (Chamber Desk)'),
+                actor_role='admin',
+                actor_name='Hospital Admin',
+            )
+            if not ok:
+                return JsonResponse({'success': False, 'message': msg}, status=code)
+            appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+            return JsonResponse({
+                'success': True,
+                'message': msg,
+                'invoice_id': paid_inv.invoice_id,
+                'transaction_ref': paid_inv.transaction_ref,
+                'appointment': serialize_appointment(appt, include_events=True, viewer_role='admin'),
+            })
+
+        target_status = 'completed' if action == 'complete' else ('no_show' if action == 'no_show' else status)
+        if target_status not in ('pending', 'confirmed', 'rescheduled', 'completed', 'no_show'):
+            return JsonResponse({'success': False, 'message': 'Valid action or status required'}, status=400)
+
+        appt.status = target_status
+        appt.save()
+        record_appointment_event(
+            appt,
+            target_status,
+            actor_role='admin',
+            actor_name='Hospital Admin',
+            details=f"Appointment marked as {target_status} by Hospital Admin.",
+        )
+        AuditLog.objects.create(
+            action='ADMIN_APPOINTMENT_UPDATED',
+            actor='Hospital Admin',
+            details=f"Appointment #{appt.id} status changed to {target_status}.",
+        )
+        Notification.objects.create(
+            user=appt.user,
+            title=f"Appointment {target_status.replace('_', ' ').title()}",
+            message=f"Your appointment #{appt.id} with {appt.doctor.doctor_name} is now {target_status.replace('_', ' ')}.",
+            type='appointment',
+            link='/appointments',
+        )
+        appt = Appointment.objects.select_related('doctor', 'user', 'family_member', 'triage_report').prefetch_related('invoices', 'events').get(pk=appt.pk)
+        return JsonResponse({
+            'success': True,
+            'message': f"Appointment #{appt.id} updated to {target_status}.",
+            'appointment': serialize_appointment(appt, include_events=True, viewer_role='admin'),
+        })
+
+    return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+
+@csrf_exempt
+def admin_patients_view(request):
+    """Searchable & paginated patient directory for Hospital Admins with clinical + billing overview."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    auth_err = require_auth_if_enabled(request, allowed_roles=['admin'])
+    if auth_err:
+        return auth_err
+
+    q = request.GET.get('search', '').strip()
+    try:
+        page = max(1, int(request.GET.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = min(100, max(1, int(request.GET.get('page_size', 25))))
+    except (TypeError, ValueError):
+        page_size = 25
+
+    qs = User.objects.filter(role='patient').select_related('health_profile').order_by('-created_at')
+    if q:
+        qs = qs.filter(
+            Q(first_name__icontains=q)
+            | Q(last_name__icontains=q)
+            | Q(email__icontains=q)
+            | Q(phone__icontains=q)
+        )
+
+    total = qs.count()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    page_patients = list(qs[offset:offset + page_size])
+    patient_ids = [p.id for p in page_patients]
+
+    triage_counts = {
+        r['user_id']: r['cnt']
+        for r in TriageReport.objects.filter(user_id__in=patient_ids).values('user_id').annotate(cnt=Count('id'))
+    }
+    appt_counts = {
+        r['user_id']: r['cnt']
+        for r in Appointment.objects.filter(user_id__in=patient_ids).values('user_id').annotate(cnt=Count('id'))
+    }
+    med_counts = {
+        r['user_id']: r['cnt']
+        for r in MedicationSchedule.objects.filter(user_id__in=patient_ids, active=True).values('user_id').annotate(cnt=Count('id'))
+    }
+    doc_counts = {
+        r['user_id']: r['cnt']
+        for r in MedicalDocument.objects.filter(user_id__in=patient_ids).values('user_id').annotate(cnt=Count('id'))
+    }
+    paid_totals = {
+        r['patient_id']: max(Decimal('0.00'), (r['gross'] or Decimal('0.00')) - (r['refunds'] or Decimal('0.00')))
+        for r in Invoice.objects.filter(patient_id__in=patient_ids, status__in=['paid', 'partially_refunded'])
+        .values('patient_id')
+        .annotate(gross=Sum('amount'), refunds=Sum('refund_amount'))
+    }
+    pending_totals = {
+        r['patient_id']: r['tot'] or Decimal('0.00')
+        for r in Invoice.objects.filter(patient_id__in=patient_ids, status='pending')
+        .values('patient_id')
+        .annotate(tot=Sum('amount'))
+    }
+    latest_triage = {}
+    for rep in TriageReport.objects.filter(user_id__in=patient_ids).order_by('user_id', '-created_at'):
+        if rep.user_id not in latest_triage:
+            latest_triage[rep.user_id] = rep
+    latest_vital = {}
+    for vit in PatientVital.objects.filter(user_id__in=patient_ids).order_by('user_id', '-recorded_at'):
+        if vit.user_id not in latest_vital:
+            latest_vital[vit.user_id] = vit
+
+    patients = []
+    for p in page_patients:
+        hp = getattr(p, 'health_profile', None)
+        tr = latest_triage.get(p.id)
+        vt = latest_vital.get(p.id)
+        patients.append({
+            'id': p.id,
+            'name': f"{p.first_name} {p.last_name}",
+            'email': p.email,
+            'phone': p.phone or '',
+            'dob': p.dob.isoformat() if p.dob else None,
+            'blood_group': hp.blood_group if hp and hp.blood_group else 'Not recorded',
+            'allergies': hp.allergies if hp and hp.allergies else 'None reported',
+            'chronic_conditions': hp.chronic_conditions if hp and hp.chronic_conditions else 'None reported',
+            'triage_count': triage_counts.get(p.id, 0),
+            'appointments_count': appt_counts.get(p.id, 0),
+            'active_medications_count': med_counts.get(p.id, 0),
+            'documents_count': doc_counts.get(p.id, 0),
+            'total_paid_bdt': float(paid_totals.get(p.id, Decimal('0.00'))),
+            'pending_bdt': float(pending_totals.get(p.id, Decimal('0.00'))),
+            'last_triage_condition': tr.possible_condition if tr else None,
+            'last_triage_urgency': tr.urgency if tr else None,
+            'last_bp': f"{vt.systolic}/{vt.diastolic}" if vt and vt.systolic and vt.diastolic else None,
+            'created_at': p.created_at.isoformat(),
+        })
+
+    return JsonResponse({
+        'success': True,
+        'patients': patients,
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+        'total_pages': total_pages,
+    })
+
+
+@csrf_exempt
+def admin_patient_history_view(request, patient_id):
+    """Return full longitudinal clinical, adherence, and billing dossier for a patient (Admin view)."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    auth_err = require_auth_if_enabled(request, allowed_roles=['admin'])
+    if auth_err:
+        return auth_err
+
+    patient = User.objects.filter(id=int(patient_id)).select_related('health_profile').first()
+    if not patient:
+        return JsonResponse({'success': False, 'message': 'Patient not found'}, status=404)
+
+    return JsonResponse(build_patient_history_payload(patient, viewer_role='admin'))
 

@@ -184,6 +184,13 @@ class Appointment(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='appointments')
     family_member = models.ForeignKey('FamilyMember', on_delete=models.SET_NULL, null=True, blank=True, related_name='appointments')
     doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name='appointments')
+    triage_report = models.ForeignKey(
+        'TriageReport',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='appointments',
+    )
     appointment_date = models.DateTimeField()
     consultation_type = models.CharField(max_length=20, choices=CONSULTATION_TYPE_CHOICES, default='in_person')
     duration_mins = models.IntegerField(default=30)

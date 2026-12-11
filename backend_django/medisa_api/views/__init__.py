@@ -27,6 +27,9 @@ from .patient import (
     appointment_cancel_view,
     appointment_history_view,
     doctor_slots_view,
+    doctor_detail_view,
+    doctors_resolve_view,
+    patient_prescriptions_view,
     reports_view,
     medications_view,
     upload_view,
@@ -47,6 +50,9 @@ from .doctor import (
 from .admin_erp import (
     admin_overview_view,
     admin_doctors_view,
+    admin_appointments_view,
+    admin_patients_view,
+    admin_patient_history_view,
     admin_hospital_erp_view,
     admin_analytics_view,
 )
