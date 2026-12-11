@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/router';
 import Layout from '../../components/Layout';
 import { getUser, getDjangoBase, getAiBase, fmtDate, fmtTime, getAuthHeaders } from '../../lib/api';
 
@@ -33,6 +34,7 @@ function buildInitialScheduleRows(schedules = [], defaultChamber = '') {
 }
 
 export default function DoctorAppointments() {
+  const router = useRouter();
   const [pageMode, setPageMode] = useState('agenda'); // 'agenda' | 'schedule'
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -84,6 +86,18 @@ export default function DoctorAppointments() {
           if (selectedAppt) {
             const refreshed = list.find((item) => item.id === selectedAppt.id);
             if (refreshed) setSelectedAppt(refreshed);
+          } else if (router.isReady) {
+            const qId = router.query.id ? Number(router.query.id) : null;
+            const qPatId = router.query.patient_id ? Number(router.query.patient_id) : null;
+            const deepMatch = qId
+              ? list.find((item) => item.id === qId)
+              : qPatId
+                ? list.find((item) => item.patient_id === qPatId)
+                : null;
+            if (deepMatch) {
+              setSelectedAppt(deepMatch);
+              setClinicalNotes(deepMatch.clinical_notes || '');
+            }
           }
         }
       })
@@ -122,7 +136,7 @@ export default function DoctorAppointments() {
 
   useEffect(() => {
     fetchAppointments();
-  }, [filter]);
+  }, [filter, router.isReady]);
 
   useEffect(() => {
     if (pageMode === 'schedule') {
@@ -158,6 +172,32 @@ export default function DoctorAppointments() {
           if (selectedAppt && selectedAppt.id === id) {
             setSelectedAppt(res.appointment || { ...selectedAppt, status: newStatus });
           }
+        }
+      });
+  };
+
+  const handleCollectPayment = (appt) => {
+    const user = getUser();
+    fetch(`${getDjangoBase()}/doctor/appointments`, {
+      method: 'PUT',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        id: appt.id,
+        user_id: user?.id,
+        action: 'collect_payment',
+        payment_method: 'Cash (Chamber Desk)',
+      }),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) {
+          setStatusMessage(res.message || `Marked Appointment #${appt.id} as Paid (Chamber Desk).`);
+          fetchAppointments();
+          if (selectedAppt && selectedAppt.id === appt.id && res.appointment) {
+            setSelectedAppt(res.appointment);
+          }
+        } else {
+          setStatusMessage(res.message || 'Unable to collect payment.');
         }
       });
   };
@@ -380,6 +420,19 @@ export default function DoctorAppointments() {
     );
   };
 
+  const weeklyStats = scheduleRows.reduce(
+    (acc, row) => {
+      if (!row.is_active) return acc;
+      const [sh, sm] = String(row.start_time || '00:00').split(':').map(Number);
+      const [eh, em] = String(row.end_time || '00:00').split(':').map(Number);
+      const mins = eh * 60 + em - (sh * 60 + sm);
+      const dur = Math.max(10, Number(row.slot_duration_mins || 30));
+      const count = mins > 0 ? Math.floor(mins / dur) : 0;
+      return { days: acc.days + 1, slots: acc.slots + count };
+    },
+    { days: 0, slots: 0 }
+  );
+
   return (
     <Layout activePage="doctor-appointments">
       <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
@@ -400,7 +453,7 @@ export default function DoctorAppointments() {
             style={{ padding: '8px 16px', fontSize: '13px', border: '1px solid var(--border)' }}
             onClick={() => setPageMode('schedule')}
           >
-            🕒 My Availability Hours (5 PM – 8 PM)
+            🕒 Chamber Availability &amp; Fee
           </button>
         </div>
       </div>
@@ -430,16 +483,21 @@ export default function DoctorAppointments() {
             <p className="text-muted" style={{ padding: '20px' }}>Loading chamber schedule...</p>
           ) : (
             <form onSubmit={handleSaveSchedule}>
-              <div className="form-group" style={{ maxWidth: '280px', marginBottom: '18px' }}>
-                <label>Consultation Fee (BDT)</label>
-                <input
-                  type="number"
-                  step="50"
-                  min="0"
-                  className="form-control"
-                  value={consultationFee}
-                  onChange={(e) => setConsultationFee(e.target.value)}
-                />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '16px', marginBottom: '18px' }}>
+                <div className="form-group" style={{ maxWidth: '280px', marginBottom: 0 }}>
+                  <label>Consultation Fee (BDT)</label>
+                  <input
+                    type="number"
+                    step="50"
+                    min="0"
+                    className="form-control"
+                    value={consultationFee}
+                    onChange={(e) => setConsultationFee(e.target.value)}
+                  />
+                </div>
+                <div className="alert alert-info" style={{ marginBottom: 0, fontSize: '13px' }}>
+                  <strong>Weekly Capacity Preview:</strong> {weeklyStats.days} active days · <strong>{weeklyStats.slots} chamber slots / week</strong>
+                </div>
               </div>
 
               <table className="data-table">
@@ -624,6 +682,17 @@ export default function DoctorAppointments() {
                               )}
                               {(a.status === 'confirmed' || a.status === 'rescheduled') && (
                                 <>
+                                  {a.payment_status !== 'paid' && (
+                                    <button
+                                      className="btn btn-sm btn-primary"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleCollectPayment(a);
+                                      }}
+                                    >
+                                      Collect Fee
+                                    </button>
+                                  )}
                                   <button
                                     className="btn btn-sm btn-green"
                                     onClick={(e) => {
@@ -703,12 +772,30 @@ export default function DoctorAppointments() {
                     </div>
                     <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--ink-muted)' }}>
                       {selectedAppt.patient_email} · {selectedAppt.patient_phone || 'N/A'}
+                      {selectedAppt.family_member_name ? ` · Dependent: ${selectedAppt.family_member_name}` : ''}
                     </p>
+                    {selectedAppt.triage_report_condition && (
+                      <div style={{ marginTop: '6px' }}>
+                        <span className={`urgency-tag tag-${selectedAppt.triage_report_urgency || 'medium'}`}>
+                          Linked Triage: {selectedAppt.triage_report_condition} ({String(selectedAppt.triage_report_urgency || 'medium').toUpperCase()})
+                        </span>
+                      </div>
+                    )}
                     {patientHistory?.patient && (
                       <div style={{ marginTop: '6px', fontSize: '12px' }}>
                         <strong>Blood:</strong> {patientHistory.patient.blood_group} ·{' '}
                         <strong style={{ color: 'var(--red-urgent)' }}>Allergies:</strong> {patientHistory.patient.allergies} ·{' '}
                         <strong>Chronic:</strong> {patientHistory.patient.chronic_conditions}
+                      </div>
+                    )}
+                    {patientHistory?.adherence_summary && (
+                      <div style={{ marginTop: '6px', fontSize: '12px', color: 'var(--teal)', fontWeight: 600 }}>
+                        💊 7-Day Adherence: {patientHistory.adherence_summary.compliance_percentage}% ({patientHistory.adherence_summary.doses_taken}/{patientHistory.adherence_summary.total_doses} doses · {patientHistory.adherence_summary.streak_days}d streak)
+                        {patientHistory.billing_summary && (
+                          <span style={{ color: 'var(--ink-muted)', fontWeight: 500 }}>
+                            {' '}· Paid ৳{patientHistory.billing_summary.total_paid} / Pending ৳{patientHistory.billing_summary.total_pending}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -945,12 +1032,23 @@ export default function DoctorAppointments() {
 
                         <div>
                           <strong style={{ display: 'block', marginBottom: '6px' }}>Recent Vitals</strong>
-                          {(patientHistory?.vitals || []).slice(0, 5).map((v) => (
+                          {(patientHistory?.vitals || []).length === 0 ? (
+                            <p className="text-muted" style={{ fontSize: '12px' }}>No vitals recorded.</p>
+                          ) : (patientHistory?.vitals || []).slice(0, 5).map((v) => (
                             <div key={v.id} style={{ padding: '6px 10px', background: 'var(--cream-dark)', borderRadius: '6px', marginBottom: '4px', fontSize: '12px' }}>
-                              {fmtDate(v.recorded_at)}: BP {v.systolic}/{v.diastolic} mmHg · Glucose {v.blood_glucose} · HR {v.heart_rate} bpm
+                              {fmtDate(v.recorded_at)}: BP {v.systolic || '—'}/{v.diastolic || '—'} mmHg · Glucose {v.blood_glucose ?? '—'} · HR {v.heart_rate ?? '—'} bpm
                             </div>
                           ))}
                         </div>
+
+                        {patientHistory?.billing_summary && (
+                          <div>
+                            <strong style={{ display: 'block', marginBottom: '6px' }}>Consultation Billing Summary</strong>
+                            <div style={{ padding: '8px 10px', background: 'var(--cream)', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '12px' }}>
+                              Paid: <strong>৳{patientHistory.billing_summary.total_paid}</strong> · Pending: <strong>৳{patientHistory.billing_summary.total_pending}</strong> · Refunded: <strong>৳{patientHistory.billing_summary.total_refunded}</strong>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )
                   )}

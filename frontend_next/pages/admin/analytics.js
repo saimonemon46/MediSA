@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../../components/Layout';
-import { getDjangoBase } from '../../lib/api';
+import { getDjangoBase, getAuthHeaders } from '../../lib/api';
 
 export default function AdminAnalytics() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`${getDjangoBase()}/admin/analytics`)
+    fetch(`${getDjangoBase()}/admin/analytics`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -32,22 +32,22 @@ export default function AdminAnalytics() {
       <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-label">GEMINI VISION CALLS</div>
-          <div className="stat-value text-teal">{ai?.gemini_vision_calls || 342}</div>
+          <div className="stat-value text-teal">{ai?.gemini_vision_calls ?? 0}</div>
           <div className="stat-desc">Prescription & symptom images</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">LANGGRAPH TRIAGE RUNS</div>
-          <div className="stat-value text-amber">{ai?.langgraph_triage_runs || 1280}</div>
+          <div className="stat-value text-amber">{ai?.langgraph_triage_runs ?? 0}</div>
           <div className="stat-desc">Multi-turn diagnostic sessions</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">FAISS RAG QUERIES</div>
-          <div className="stat-value text-green">{ai?.rag_faiss_queries || 2490}</div>
+          <div className="stat-value text-green">{ai?.rag_faiss_queries ?? 0}</div>
           <div className="stat-desc">Vector index similarity searches</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">AVERAGE INFERENCE</div>
-          <div className="stat-value">{ai?.average_triage_time_ms || 820} ms</div>
+          <div className="stat-value">{ai?.average_triage_time_ms ?? 0} ms</div>
           <div className="stat-desc">End-to-end response latency</div>
         </div>
       </div>

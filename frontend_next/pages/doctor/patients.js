@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/router';
 import Layout from '../../components/Layout';
 import { getDjangoBase, getAiBase, fmtDate, fmtTime, getAuthHeaders } from '../../lib/api';
 
 export default function DoctorPatients() {
+  const router = useRouter();
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -74,9 +76,16 @@ export default function DoctorPatients() {
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
-          setPatients(res.patients || []);
-          if (res.patients.length > 0 && !selectedPatient) {
-            setSelectedPatient(res.patients[0]);
+          const list = res.patients || [];
+          setPatients(list);
+          if (list.length > 0) {
+            const qId = router.isReady && router.query.id ? Number(router.query.id) : null;
+            const deepMatch = qId ? list.find((item) => item.id === qId) : null;
+            if (deepMatch) {
+              setSelectedPatient(deepMatch);
+            } else if (!selectedPatient) {
+              setSelectedPatient(list[0]);
+            }
           }
         }
       })
@@ -85,7 +94,7 @@ export default function DoctorPatients() {
 
   useEffect(() => {
     fetchPatients(search);
-  }, []);
+  }, [router.isReady, router.query.id]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -231,7 +240,36 @@ export default function DoctorPatients() {
                         <label>ACTIVE MEDICATIONS</label>
                         <p><strong>{selectedPatient.active_medications_count} Active Prescriptions</strong></p>
                       </div>
+                      {historyData?.adherence_summary && (
+                        <div className="clinical-item">
+                          <label>7-DAY PILL ADHERENCE</label>
+                          <p>
+                            <strong>{historyData.adherence_summary.compliance_percentage}%</strong> ({historyData.adherence_summary.doses_taken}/{historyData.adherence_summary.total_doses} doses · {historyData.adherence_summary.streak_days}d streak)
+                          </p>
+                        </div>
+                      )}
+                      {historyData?.billing_summary && (
+                        <div className="clinical-item">
+                          <label>BILLING SUMMARY</label>
+                          <p>
+                            Paid <strong>৳{historyData.billing_summary.total_paid}</strong> · Pending ৳{historyData.billing_summary.total_pending}
+                          </p>
+                        </div>
+                      )}
                     </div>
+
+                    {historyData?.family_members?.length > 0 && (
+                      <div style={{ marginTop: '14px' }}>
+                        <strong style={{ fontSize: '13px', display: 'block', marginBottom: '6px' }}>Linked Family Dependents ({historyData.family_members.length})</strong>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          {historyData.family_members.map((fm) => (
+                            <span key={fm.id} className="focus-chip">
+                              {fm.full_name} ({fm.relationship} · {fm.blood_group || '—'})
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {selectedPatient.last_triage_condition && (
                       <div className="triage-history-callout" style={{ marginTop: '14px', padding: '12px', background: 'var(--amber-light)', borderRadius: '8px' }}>

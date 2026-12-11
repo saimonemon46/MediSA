@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../../components/Layout';
-import { getDjangoBase } from '../../lib/api';
+import { getDjangoBase, getAuthHeaders } from '../../lib/api';
 
 export default function AdminOpdQueue() {
   const [data, setData] = useState(null);
@@ -15,7 +15,7 @@ export default function AdminOpdQueue() {
 
   const fetchAllQueue = () => {
     setLoading(true);
-    fetch(`${getDjangoBase()}/erp/queue-tokens`)
+    fetch(`${getDjangoBase()}/erp/queue-tokens`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -28,8 +28,8 @@ export default function AdminOpdQueue() {
   useEffect(() => {
     fetchAllQueue();
     Promise.all([
-      fetch(`${getDjangoBase()}/doctor/patients`).then((r) => r.json()).catch(() => ({})),
-      fetch(`${getDjangoBase()}/admin/doctors`).then((r) => r.json()).catch(() => ({})),
+      fetch(`${getDjangoBase()}/admin/patients?page_size=50`, { headers: getAuthHeaders() }).then((r) => r.json()).catch(() => ({})),
+      fetch(`${getDjangoBase()}/admin/doctors?page_size=50`, { headers: getAuthHeaders() }).then((r) => r.json()).catch(() => ({})),
     ]).then(([patRes, docRes]) => {
       if (patRes?.success && patRes.patients?.length) {
         setPatients(patRes.patients);
@@ -47,7 +47,7 @@ export default function AdminOpdQueue() {
     if (!patientId) return;
     fetch(`${getDjangoBase()}/erp/queue-tokens`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         patient_id: parseInt(patientId, 10),
         doctor_id: doctorId ? parseInt(doctorId, 10) : null,
@@ -67,7 +67,7 @@ export default function AdminOpdQueue() {
   const handleUpdateTokenStatus = (tokenId, nextStatus) => {
     fetch(`${getDjangoBase()}/erp/queue-tokens`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         action: 'update_status',
         id: tokenId,

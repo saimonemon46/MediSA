@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Layout from '../../components/Layout';
-import { getUser, getDjangoBase, fmtDate } from '../../lib/api';
+import { getUser, getDjangoBase, getAuthHeaders } from '../../lib/api';
 
 export default function DoctorDashboard() {
   const [data, setData] = useState(null);
@@ -9,8 +9,11 @@ export default function DoctorDashboard() {
 
   useEffect(() => {
     const user = getUser();
-    const uid = user ? user.id : 3;
-    fetch(`${getDjangoBase()}/doctor/dashboard?user_id=${uid}`)
+    const uid = user?.id || 4;
+    const docParam = user?.doctor?.id ? `&doctor_id=${user.doctor.id}` : '';
+    fetch(`${getDjangoBase()}/doctor/dashboard?user_id=${uid}${docParam}`, {
+      headers: getAuthHeaders(),
+    })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -27,7 +30,9 @@ export default function DoctorDashboard() {
         <div>
           <h1 className="page-title">Clinician Command Center</h1>
           <p className="page-subtitle">
-            Welcome back, {data?.doctor?.name || 'Dr. Rahim Ahmed'} ({data?.doctor?.specialization || 'Cardiology'}) | License: <code>{data?.doctor?.license_number || 'BMDC-DOC-7712'}</code>
+            Welcome back, {data?.doctor?.name || 'Clinician'} ({data?.doctor?.specialization || 'Specialist'}) | License: <code>{data?.doctor?.license_number || 'BMDC-VERIFIED'}</code>
+            {data?.doctor?.consultation_fee ? ` | Fee: ৳${Number(data.doctor.consultation_fee).toLocaleString()} BDT` : ''}
+            {data?.doctor?.availability ? ` | Hours: ${data.doctor.availability}` : ''}
           </p>
         </div>
         <div className="header-actions">
@@ -35,7 +40,7 @@ export default function DoctorDashboard() {
             + Write E-Prescription
           </Link>
           <Link href="/doctor/appointments" className="btn btn-outline">
-            View Schedule
+            Manage Schedule &amp; Availability
           </Link>
         </div>
       </div>
@@ -43,24 +48,24 @@ export default function DoctorDashboard() {
       {/* KPI Stat Cards */}
       <div className="stats-grid">
         <div className="stat-card">
-          <div className="stat-label">TODAY'S APPOINTMENTS</div>
-          <div className="stat-value">{data?.stats?.today_appointments || 0}</div>
-          <div className="stat-desc">Scheduled patient consultations</div>
+          <div className="stat-label">UPCOMING CONSULTATIONS</div>
+          <div className="stat-value">{data?.stats?.upcoming_appointments ?? data?.stats?.today_appointments ?? 0}</div>
+          <div className="stat-desc">{data?.stats?.today_appointments ?? 0} active today</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">PENDING CONFIRMATION</div>
-          <div className="stat-value text-amber">{data?.stats?.pending_appointments || 0}</div>
-          <div className="stat-desc">Awaiting doctor review</div>
+          <div className="stat-value text-amber">{data?.stats?.pending_appointments ?? 0}</div>
+          <div className="stat-desc">Awaiting doctor / desk confirmation</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">COMPLETED SESSIONS</div>
-          <div className="stat-value text-green">{data?.stats?.completed_consultations || 0}</div>
-          <div className="stat-desc">Consultations concluded</div>
+          <div className="stat-value text-green">{data?.stats?.completed_consultations ?? 0}</div>
+          <div className="stat-desc">E-Rx issued: {data?.stats?.prescriptions_issued ?? 0}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">E-RX ISSUED</div>
-          <div className="stat-value text-teal">{data?.stats?.prescriptions_issued || 0}</div>
-          <div className="stat-desc">Active electronic prescriptions</div>
+          <div className="stat-label">TODAY&apos;S COLLECTED FEES</div>
+          <div className="stat-value text-teal">৳{Number(data?.stats?.today_revenue_bdt ?? 0).toLocaleString()}</div>
+          <div className="stat-desc">{data?.stats?.paid_appointments ?? 0} paid bookings total</div>
         </div>
       </div>
 
@@ -68,27 +73,30 @@ export default function DoctorDashboard() {
         {/* Today's Schedule Card */}
         <div className="card">
           <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 className="card-title">📅 Today's Consultation Schedule</h3>
+            <h3 className="card-title">📅 Consultation Schedule</h3>
             <Link href="/doctor/appointments" className="card-action-link">See all →</Link>
           </div>
           <div className="card-body">
             {loading ? (
               <p>Loading schedule...</p>
             ) : !data?.schedule || data.schedule.length === 0 ? (
-              <div className="empty-state">No appointments booked for today yet.</div>
+              <div className="empty-state">No appointments booked yet.</div>
             ) : (
               <div className="appointment-queue-list">
                 {data.schedule.map((appt) => (
                   <div key={appt.id} className="queue-item">
                     <div className="queue-patient-info">
-                      <span className="queue-patient-name">{appt.patient_name}</span>
+                      <span className="queue-patient-name">
+                        {appt.patient_name}
+                        {appt.family_member_name ? ` (Dependent: ${appt.family_member_name})` : ''}
+                      </span>
                       <span className="queue-patient-email">{appt.patient_email}</span>
                       <small className="queue-time">
-                        🕒 {new Date(appt.appointment_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        🕒 {new Date(appt.appointment_date).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {appt.payment_status === 'paid' ? 'Paid' : `Due ৳${appt.fee_amount}`}
                       </small>
                     </div>
                     <div className="queue-status-actions">
-                      <span className={`status-pill status-${appt.status}`}>{appt.status}</span>
+                      <span className={`status-pill status-${appt.status}`}>{appt.status.replace('_', ' ')}</span>
                       <Link href={`/doctor/appointments?id=${appt.id}`} className="btn btn-sm btn-outline">
                         Consult
                       </Link>

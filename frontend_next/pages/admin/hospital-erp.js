@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../../components/Layout';
-import { getDjangoBase } from '../../lib/api';
+import { getDjangoBase, getAuthHeaders } from '../../lib/api';
 
 export default function AdminHospitalErp() {
   const [data, setData] = useState(null);
@@ -10,7 +10,7 @@ export default function AdminHospitalErp() {
 
   const fetchErpData = () => {
     setLoading(true);
-    fetch(`${getDjangoBase()}/admin/hospital-erp`)
+    fetch(`${getDjangoBase()}/admin/hospital-erp`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -27,7 +27,7 @@ export default function AdminHospitalErp() {
   const handleUpdateBeds = (deptId, newOccupied) => {
     fetch(`${getDjangoBase()}/admin/hospital-erp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         department_id: deptId,
         occupied_beds: Math.max(0, newOccupied)
@@ -45,7 +45,7 @@ export default function AdminHospitalErp() {
   const handleAssignWard = (item) => {
     fetch(`${getDjangoBase()}/admin/hospital-erp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         action: 'assign_ward',
         ticket: item.ticket,
