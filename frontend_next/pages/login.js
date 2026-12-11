@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { setUser, getDjangoBase } from '../lib/api';
@@ -15,6 +15,14 @@ export default function Login() {
     setPassword(demoPass);
     setError('');
   };
+
+  useEffect(() => {
+    if (!router.isReady) return;
+    const demo = String(router.query.demo || '').toLowerCase();
+    if (demo === 'patient') fillDemo('john.doe@example.com', 'password123');
+    else if (demo === 'doctor') fillDemo('dr.rahim@medisa.com', 'password123');
+    else if (demo === 'admin') fillDemo('admin@medisa.com', 'password123');
+  }, [router.isReady, router.query.demo]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

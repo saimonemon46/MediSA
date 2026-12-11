@@ -5,10 +5,14 @@ export default function Home() {
   return (
     <>
       <nav className="navbar">
-        <div className="nav-brand">
+        <Link href="/" className="nav-brand" style={{ textDecoration: 'none' }}>
           Medi<span>SA</span>
-        </div>
+        </Link>
         <div className="nav-links">
+          <a href="#features">Capabilities</a>
+          <a href="#roles">Platform Roles</a>
+          <a href="#how-it-works">How It Works</a>
+          <Link href="/research-evaluation">FRAG Research</Link>
           <Link href="/login">Sign In</Link>
           <Link href="/register" className="btn-nav">
             Get Started
@@ -17,106 +21,204 @@ export default function Home() {
       </nav>
 
       <section className="hero">
-        <div className="hero-badge">AI-Powered Medical Triage & Federated RAG</div>
-        <h1>
-          Your intelligent
-          <br />
-          <em>health companion</em>
-        </h1>
-        <p className="hero-sub">
-          Describe your symptoms, receive AI-guided triage analysis backed by a
-          structured medical knowledge base and Bangladeshi hospital partitions — not guesswork.
-        </p>
-        <div className="hero-actions">
-          <Link href="/register" className="btn-primary">
-            Start Health Check
-          </Link>
-          <Link href="/login" className="btn-ghost">
-            Sign in to Dashboard
-          </Link>
-          <Link href="/research-evaluation" className="btn-ghost" style={{ borderColor: 'var(--teal)' }}>
-            Research Evaluation (FRAG)
-          </Link>
-        </div>
-        <div className="hero-stats">
-          <div className="stat">
-            <span>FRAG</span>
-            <small>Federated hospital retrieval</small>
+        <div className="hero-inner">
+          <div className="hero-badge">AI-Powered Clinical Triage &amp; Healthcare SaaS</div>
+          <h1>
+            Your intelligent
+            <br />
+            <em>health companion</em>
+          </h1>
+          <p className="hero-sub">
+            From structured symptom triage and OCR prescription extraction to 6,200+ Bangladeshi
+            specialist profiles, live slot booking, electronic prescriptions, and longitudinal EMR.
+          </p>
+          <div className="hero-actions">
+            <Link href="/register" className="btn-primary">
+              Start Free Health Check
+            </Link>
+            <Link href="/login?demo=patient" className="btn-ghost">
+              Explore Patient Portal
+            </Link>
+            <Link href="/research-evaluation" className="btn-ghost" style={{ borderColor: 'var(--teal)' }}>
+              FRAG Benchmarks
+            </Link>
           </div>
-          <div className="stat">
-            <span>Next + Django + FastAPI</span>
-            <small>Modern 3-tier architecture</small>
-          </div>
-          <div className="stat">
-            <span>LangGraph</span>
-            <small>Multi-step clinical reasoning</small>
+          <div className="hero-stats">
+            <div className="stat">
+              <span>6,200+</span>
+              <small>Bangladeshi Specialists &amp; Chambers</small>
+            </div>
+            <div className="stat">
+              <span>100% Hit@5</span>
+              <small>Federated Hospital RAG Accuracy</small>
+            </div>
+            <div className="stat">
+              <span>End-to-End</span>
+              <small>Triage → Booking → E-Rx → Billing</small>
+            </div>
           </div>
         </div>
       </section>
 
       <section id="features" className="features">
+        <div className="features-header">
+          <span className="section-eyebrow">BUILT FOR REAL CLINICAL WORKFLOWS</span>
+          <h2>One coordinated platform from triage to recovery</h2>
+        </div>
         <div className="feature-grid">
           <div className="feature-card">
             <div className="feature-icon">◎</div>
-            <h3>Symptom Triage</h3>
+            <h3>AI Symptom Triage</h3>
             <p>
-              AI conducts structured follow-ups, tracks patient state with memory,
-              and generates a differential diagnostic report.
+              LangGraph conducts targeted follow-ups, evaluates red flags without repetition, and
+              produces structured differential reports.
             </p>
           </div>
           <div className="feature-card">
             <div className="feature-icon">⬡</div>
-            <h3>Doctor Finder</h3>
+            <h3>6,200+ Specialist Profiles</h3>
             <p>
-              Matches patients to verified Bangladeshi specialists and hospital chambers
-              based on clinical findings, location, and availability.
+              Explore verified chambers and national directory profiles by specialty, city,
+              focus area, and fee — book live slots or request clinic confirmation with ৳0 upfront.
             </p>
           </div>
           <div className="feature-card">
             <div className="feature-icon">◈</div>
-            <h3>Prescription OCR</h3>
+            <h3>Prescription &amp; Lab OCR</h3>
             <p>
-              Upload prescriptions or lab reports. AI extracts medications, dosages,
-              frequencies, and creates active reminder schedules.
+              Upload handwritten prescriptions or diagnostic lab scans to extract dosages,
+              clinical summaries, and automated medication reminders.
             </p>
           </div>
           <div className="feature-card">
             <div className="feature-icon">◉</div>
             <h3>Visual Symptom Review</h3>
             <p>
-              Supportive multi-modal vision analysis for skin concerns, rashes, wounds,
-              and cuts integrated directly into triage reasoning.
+              Multimodal vision analysis evaluates skin rashes, swelling, and wound imagery directly
+              inside triage sessions for safer guidance.
+            </p>
+          </div>
+          <div className="feature-card">
+            <div className="feature-icon">☤</div>
+            <h3>Longitudinal EMR &amp; Family Care</h3>
+            <p>
+              Unified patient dossiers track vitals, allergies, 7-day pill adherence, digital E-Rx,
+              invoices, and proxy family profiles under one account.
+            </p>
+          </div>
+          <div className="feature-card">
+            <div className="feature-icon">◫</div>
+            <h3>Privacy-Preserving FRAG</h3>
+            <p>
+              Federated Retrieval-Augmented Generation queries decentralized Bangladeshi hospital
+              partitions without centralizing sensitive patient records.
             </p>
           </div>
         </div>
       </section>
 
+      <section id="roles" className="roles-section">
+        <div className="section-head">
+          <span className="section-eyebrow" style={{ color: 'var(--teal)' }}>ROLE-BASED SAAS &amp; ERP</span>
+          <h2>Tailored workspaces for every stakeholder</h2>
+        </div>
+        <div className="roles-grid">
+          <article className="role-card">
+            <span className="role-tag role-patient">PATIENTS &amp; FAMILIES</span>
+            <h3>Care Navigation &amp; Adherence</h3>
+            <p>
+              Run bilingual symptom checks, attach triage reports to specialist bookings, track family
+              vitals, pay BDT invoices online, and follow daily medication schedules.
+            </p>
+            <Link href="/login?demo=patient" className="btn-outline" style={{ padding: '10px 16px' }}>
+              Try Patient Demo →
+            </Link>
+          </article>
+
+          <article className="role-card">
+            <span className="role-tag role-doctor">PHYSICIANS &amp; CHAMBERS</span>
+            <h3>Clinician Command Center</h3>
+            <p>
+              Configure weekly chamber hours and slot durations, review longitudinal patient EMRs
+              and adherence scores, record SOAP notes, and issue E-Prescriptions.
+            </p>
+            <Link href="/login?demo=doctor" className="btn-outline" style={{ padding: '10px 16px' }}>
+              Try Doctor Demo →
+            </Link>
+          </article>
+
+          <article className="role-card">
+            <span className="role-tag role-admin">HOSPITAL ADMINS &amp; ERP</span>
+            <h3>Clinic Desk &amp; Hospital Operations</h3>
+            <p>
+              Confirm directory appointment requests, settle chamber desk payments, inspect full
+              patient EMR &amp; billing dossiers, manage ward beds, and credential doctors.
+            </p>
+            <Link href="/login?demo=admin" className="btn-outline" style={{ padding: '10px 16px' }}>
+              Try Admin ERP Demo →
+            </Link>
+          </article>
+        </div>
+      </section>
+
       <section id="how-it-works" className="how-it-works">
-        <h2>How it works</h2>
-        <div className="steps">
-          <div className="step">
+        <span className="section-eyebrow" style={{ color: 'var(--teal)' }}>PATIENT JOURNEY</span>
+        <h2>How MediSA coordinates your care</h2>
+        <div className="steps-grid">
+          <div className="step-card">
             <span className="step-num">01</span>
             <h4>Describe symptoms</h4>
-            <p>Type what you are experiencing in plain language or attach a photo.</p>
+            <p>Share symptoms in English or Bengali and optionally attach an injury or rash photo.</p>
           </div>
-          <div className="step-arrow">→</div>
-          <div className="step">
+          <div className="step-card">
             <span className="step-num">02</span>
-            <h4>Clinical AI follow-up</h4>
-            <p>LangGraph asks targeted questions without repetition.</p>
+            <h4>Clinical AI triage</h4>
+            <p>LangGraph asks focused clinical follow-ups and retrieves hospital-partition evidence.</p>
           </div>
-          <div className="step-arrow">→</div>
-          <div className="step">
+          <div className="step-card">
             <span className="step-num">03</span>
-            <h4>Diagnostic report</h4>
-            <p>Ranked conditions, urgency level, and clinical guidance.</p>
+            <h4>Choose a specialist</h4>
+            <p>Compare 6,200+ profiles, chamber locations, fees, and attach your triage report.</p>
           </div>
-          <div className="step-arrow">→</div>
-          <div className="step">
+          <div className="step-card">
             <span className="step-num">04</span>
-            <h4>Specialist booking</h4>
-            <p>Direct appointment scheduling with matched medical doctors.</p>
+            <h4>Ongoing recovery</h4>
+            <p>Manage slots, settle BDT bills, and receive digital E-Rx, lab tracking, and pill reminders.</p>
           </div>
+        </div>
+      </section>
+
+      <section className="frag-proof-wrapper">
+        <div className="frag-proof-strip">
+          <div>
+            <span className="section-eyebrow" style={{ color: 'var(--aqua)' }}>RESEARCH &amp; CLINICAL BENCHMARKS</span>
+            <h3>Federated RAG (FRAG) across 5 Bangladeshi hospital nodes</h3>
+            <p>
+              Evaluated with zero centralized patient data pooling while achieving high retrieval
+              accuracy and clinical latency.
+            </p>
+          </div>
+          <div className="frag-metrics-inline">
+            <div>
+              <strong>100%</strong>
+              <span>Hit@5</span>
+            </div>
+            <div>
+              <strong>0.943</strong>
+              <span>NDCG@5</span>
+            </div>
+            <div>
+              <strong>77.6 ms</strong>
+              <span>Latency</span>
+            </div>
+            <div>
+              <strong>5 Nodes</strong>
+              <span>Hospital Partitions</span>
+            </div>
+          </div>
+          <Link href="/research-evaluation" className="btn-primary">
+            Inspect FRAG Evaluation →
+          </Link>
         </div>
       </section>
 
@@ -128,36 +230,33 @@ export default function Home() {
                 Medi<span>SA</span>
               </Link>
               <p className="footer-desc">
-                AI-powered medical triage, prescription OCR, and Federated RAG (FRAG)
+                AI-powered medical triage, prescription OCR, specialist booking, and Federated RAG
                 healthcare coordination tailored for Bangladeshi clinical pathways.
               </p>
-              <div className="footer-stack" aria-label="Platform architecture">
-                <span>Next.js</span>
-                <span>Django REST</span>
-                <span>FastAPI</span>
-                <span>LangGraph</span>
-                <span>FRAG</span>
+              <div className="footer-stack" aria-label="Platform assurance">
+                <span>BMDC Ready</span>
+                <span>Privacy-First FRAG</span>
+                <span>BDT Billing</span>
               </div>
             </div>
 
-            <nav className="footer-col" aria-label="Patient portal">
-              <h4>Patient Care</h4>
+            <nav className="footer-col" aria-label="Platform">
+              <h4>Platform</h4>
               <ul>
-                <li><Link href="/register">Start Health Check</Link></li>
-                <li><Link href="/symptom-chat">AI Symptom Triage</Link></li>
-                <li><Link href="/doctors">Doctor Finder</Link></li>
-                <li><Link href="/pill-tracker">Pill Tracker</Link></li>
-                <li><Link href="/dashboard">Patient Dashboard</Link></li>
+                <li><a href="#features">Clinical Capabilities</a></li>
+                <li><a href="#roles">Platform Workspaces</a></li>
+                <li><a href="#how-it-works">Care Workflow</a></li>
+                <li><Link href="/research-evaluation">FRAG Evaluation</Link></li>
               </ul>
             </nav>
 
-            <nav className="footer-col" aria-label="Clinical and research">
-              <h4>Clinical &amp; Research</h4>
+            <nav className="footer-col" aria-label="Get started">
+              <h4>Get Started</h4>
               <ul>
-                <li><Link href="/research-evaluation">FRAG Evaluation</Link></li>
-                <li><Link href="/doctor/dashboard">Clinician Workspace</Link></li>
-                <li><Link href="/admin/dashboard">Hospital Admin ERP</Link></li>
-                <li><Link href="/login">Sign In</Link></li>
+                <li><Link href="/register">Create Account</Link></li>
+                <li><Link href="/login?demo=patient">Patient Portal</Link></li>
+                <li><Link href="/login?demo=doctor">Doctor Workspace</Link></li>
+                <li><Link href="/login?demo=admin">Hospital Admin ERP</Link></li>
               </ul>
             </nav>
 
@@ -166,12 +265,11 @@ export default function Home() {
               <div className="footer-disclaimer">
                 <span className="footer-disclaimer-badge">Medical Notice</span>
                 <p>
-                  MediSA provides AI-assisted triage and is not a substitute for
-                  professional medical diagnosis. In an emergency, call{' '}
+                  MediSA provides AI-assisted decision support and is not a substitute for
+                  licensed medical diagnosis. In an emergency, call{' '}
                   <strong>999</strong> or visit the nearest hospital immediately.
                 </p>
               </div>
-              <a href="#features" className="footer-jump">Explore capabilities ↓</a>
             </div>
           </div>
 
