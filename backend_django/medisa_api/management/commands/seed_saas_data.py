@@ -84,7 +84,10 @@ class Command(BaseCommand):
             doctor_user.role = 'doctor'
             doctor_user.save()
 
-        doc_record = Doctor.objects.filter(doctor_name__icontains='Rahim').first()
+        doc_record = (
+            Doctor.objects.filter(user=doctor_user).first()
+            or Doctor.objects.filter(doctor_name__iexact='Dr. Rahim Ahmed').first()
+        )
         if not doc_record:
             doc_record = Doctor.objects.create(
                 user=doctor_user,
@@ -113,16 +116,20 @@ class Command(BaseCommand):
             doc_record.save()
         self.stdout.write(f"  [OK] Doctor User: {doctor_user.email} -> {doc_record.doctor_name}")
 
-        # Ensure Doctors 2-6 exist and seed structured DoctorAvailability chamber hours for all 6 doctors
+        # Ensure verified partner specialists exist with structured DoctorAvailability & portal accounts
         doctor_catalog = [
             {
                 'doctor_name': 'Dr. Rahim Ahmed',
+                'portal_email': 'dr.rahim@medisa.com',
+                'license': 'BMDC-DOC-7712',
                 'specialization': 'Cardiologist',
                 'department': 'Cardiology',
                 'hospital': 'Dhaka Medical College Hospital',
                 'location': 'Dhaka',
                 'education': 'MBBS, FCPS (Cardiology), MD',
                 'experience': '14 years',
+                'experience_years': 14.0,
+                'focus_areas': 'Interventional Cardiology, Hypertension, Heart Failure, ECG Evaluation',
                 'contact': '+8801711111111',
                 'bio': 'Senior consultant in cardiovascular diseases and interventional cardiology.',
                 'fee': Decimal('1200.00'),
@@ -137,12 +144,16 @@ class Command(BaseCommand):
             },
             {
                 'doctor_name': 'Dr. Nasrin Islam',
+                'portal_email': 'dr.nasrin@medisa.com',
+                'license': 'BMDC-DOC-7715',
                 'specialization': 'Medicine Specialist',
                 'department': 'Internal Medicine',
                 'hospital': 'Square Hospital',
                 'location': 'Dhaka',
                 'education': 'MBBS, MD (Internal Medicine)',
                 'experience': '10 years',
+                'experience_years': 10.0,
+                'focus_areas': 'General Medicine, Viral Fever, Dengue, Diabetes Care, Preventive Medicine',
                 'contact': '+8801722222222',
                 'bio': 'Specialist in complex internal medicine, infectious diseases, and diabetes care.',
                 'fee': Decimal('1000.00'),
@@ -156,12 +167,16 @@ class Command(BaseCommand):
             },
             {
                 'doctor_name': 'Dr. Karim Hossain',
+                'portal_email': 'dr.karim@medisa.com',
+                'license': 'BMDC-DOC-7719',
                 'specialization': 'Neurologist',
                 'department': 'Neurology',
                 'hospital': 'BIRDEM General Hospital',
                 'location': 'Dhaka',
                 'education': 'MBBS, FCPS (Neurology)',
                 'experience': '15 years',
+                'experience_years': 15.0,
+                'focus_areas': 'Migraine, Stroke Recovery, Neuropathy, Epilepsy, Vertigo',
                 'contact': '+8801733333333',
                 'bio': 'Expert in migraine management, stroke recovery, and neuropathy.',
                 'fee': Decimal('1500.00'),
@@ -174,12 +189,16 @@ class Command(BaseCommand):
             },
             {
                 'doctor_name': 'Dr. Fatema Begum',
+                'portal_email': 'dr.fatema@medisa.com',
+                'license': 'BMDC-DOC-7724',
                 'specialization': 'Pediatrician',
                 'department': 'Pediatrics',
                 'hospital': 'Dhaka Shishu Hospital',
                 'location': 'Dhaka',
                 'education': 'MBBS, DCH, FCPS (Pediatrics)',
                 'experience': '8 years',
+                'experience_years': 8.0,
+                'focus_areas': 'Neonatal Care, Childhood Immunization, Pediatric Respiratory Care',
                 'contact': '+8801744444444',
                 'bio': 'Dedicated pediatrician specializing in neonatal and child health care.',
                 'fee': Decimal('800.00'),
@@ -194,12 +213,16 @@ class Command(BaseCommand):
             },
             {
                 'doctor_name': 'Dr. Arif Siddiqui',
+                'portal_email': 'dr.arif@medisa.com',
+                'license': 'BMDC-DOC-7731',
                 'specialization': 'Dermatologist',
                 'department': 'Dermatology',
                 'hospital': 'Evercare Hospital Dhaka',
                 'location': 'Dhaka',
                 'education': 'MBBS, DDV, FCPS (Dermatology)',
                 'experience': '11 years',
+                'experience_years': 11.0,
+                'focus_areas': 'Atopic Dermatitis, Skin Allergies, Acne, Fungal Infections',
                 'contact': '+8801755555555',
                 'bio': 'Specializes in allergy testing, inflammatory skin diseases, and dermatologic surgery.',
                 'fee': Decimal('1200.00'),
@@ -214,12 +237,16 @@ class Command(BaseCommand):
             },
             {
                 'doctor_name': 'Dr. Tariq Rahman',
+                'portal_email': 'dr.tariq@medisa.com',
+                'license': 'BMDC-DOC-7738',
                 'specialization': 'Gastroenterologist',
                 'department': 'Gastroenterology',
                 'hospital': 'Labaid Specialized Hospital',
                 'location': 'Dhaka',
                 'education': 'MBBS, MD (Gastroenterology)',
                 'experience': '14 years',
+                'experience_years': 14.0,
+                'focus_areas': 'GERD, Peptic Ulcer, Liver Disease, Endoscopy, Abdominal Pain',
                 'contact': '+8801766666666',
                 'bio': 'Consultant in gastrointestinal disorders, endoscopy, and liver pathology.',
                 'fee': Decimal('1100.00'),
@@ -230,30 +257,199 @@ class Command(BaseCommand):
                     (2, time(17, 0), time(20, 0), 30),
                 ],
             },
+            {
+                'doctor_name': 'Dr. Mahmudul Hasan',
+                'portal_email': 'dr.mahmudul@medisa.com',
+                'license': 'BMDC-DOC-7801',
+                'specialization': 'Orthopedic Surgeon',
+                'department': 'Orthopedics',
+                'hospital': 'Evercare Hospital Dhaka',
+                'location': 'Dhaka',
+                'education': 'MBBS, MS (Orthopedics), FACS',
+                'experience': '13 years',
+                'experience_years': 13.0,
+                'focus_areas': 'Fracture Management, Knee Arthroscopy, Spine Pain, Sports Injury',
+                'contact': '+8801777777101',
+                'bio': 'Senior orthopedic and trauma surgeon specializing in joint replacement and sports injuries.',
+                'fee': Decimal('1300.00'),
+                'schedules': [
+                    (6, time(17, 0), time(20, 0), 30),
+                    (0, time(17, 0), time(20, 0), 30),
+                    (2, time(17, 0), time(20, 0), 30),
+                    (3, time(17, 0), time(20, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Farhana Yasmin',
+                'portal_email': 'dr.farhana@medisa.com',
+                'license': 'BMDC-DOC-7802',
+                'specialization': 'Gynecologist & Obstetrician',
+                'department': 'Gynecology & Obstetrics',
+                'hospital': 'Square Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, FCPS (OBGYN), MCPS',
+                'experience': '12 years',
+                'experience_years': 12.0,
+                'focus_areas': 'Antenatal Care, PCOS Management, High-Risk Pregnancy, Reproductive Health',
+                'contact': '+8801777777102',
+                'bio': 'Consultant obstetrician and gynecologist focused on maternal-fetal care and PCOS.',
+                'fee': Decimal('1200.00'),
+                'schedules': [
+                    (6, time(16, 0), time(19, 30), 30),
+                    (1, time(16, 0), time(19, 30), 30),
+                    (3, time(16, 0), time(19, 30), 30),
+                    (5, time(10, 0), time(13, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Kamrul Islam',
+                'portal_email': 'dr.kamrul@medisa.com',
+                'license': 'BMDC-DOC-7803',
+                'specialization': 'Otolaryngologists (ENT)',
+                'department': 'ENT & Head-Neck Surgery',
+                'hospital': 'Parkview Hospital Chattogram',
+                'location': 'Chattogram',
+                'education': 'MBBS, DLO, FCPS (ENT)',
+                'experience': '11 years',
+                'experience_years': 11.0,
+                'focus_areas': 'Sinusitis, Tonsillitis, Hearing Loss, Vertigo, Ear Infections',
+                'contact': '+8801877777103',
+                'bio': 'ENT specialist managing chronic sinusitis, tonsillar disease, and hearing disorders in Chattogram.',
+                'fee': Decimal('900.00'),
+                'schedules': [
+                    (6, time(17, 0), time(20, 0), 30),
+                    (0, time(17, 0), time(20, 0), 30),
+                    (1, time(17, 0), time(20, 0), 30),
+                    (3, time(17, 0), time(20, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Sabrina Sultana',
+                'portal_email': 'dr.sabrina@medisa.com',
+                'license': 'BMDC-DOC-7804',
+                'specialization': 'Pulmonologist',
+                'department': 'Respiratory Medicine',
+                'hospital': 'United Hospital Dhaka',
+                'location': 'Dhaka',
+                'education': 'MBBS, MD (Chest Diseases)',
+                'experience': '10 years',
+                'experience_years': 10.0,
+                'focus_areas': 'Asthma, COPD, Pneumonia, Chronic Cough, Sleep Apnea',
+                'contact': '+8801777777104',
+                'bio': 'Respiratory medicine consultant specializing in asthma, COPD, and pulmonary diagnostics.',
+                'fee': Decimal('1200.00'),
+                'schedules': [
+                    (6, time(17, 0), time(20, 0), 30),
+                    (0, time(17, 0), time(20, 0), 30),
+                    (2, time(17, 0), time(20, 0), 30),
+                    (5, time(11, 0), time(14, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Rezwan Chowdhury',
+                'portal_email': 'dr.rezwan@medisa.com',
+                'license': 'BMDC-DOC-7805',
+                'specialization': 'Endocrinologist',
+                'department': 'Endocrinology & Metabolism',
+                'hospital': 'Mount Adora Hospital Sylhet',
+                'location': 'Sylhet',
+                'education': 'MBBS, DEM, MD (Endocrinology)',
+                'experience': '9 years',
+                'experience_years': 9.0,
+                'focus_areas': 'Type 2 Diabetes, Thyroid Disorders, Metabolic Syndrome, Hormonal Health',
+                'contact': '+8801777777105',
+                'bio': 'Endocrinologist providing evidence-based diabetes and thyroid management in Sylhet.',
+                'fee': Decimal('1000.00'),
+                'schedules': [
+                    (6, time(17, 0), time(20, 0), 30),
+                    (1, time(17, 0), time(20, 0), 30),
+                    (2, time(17, 0), time(20, 0), 30),
+                    (3, time(17, 0), time(20, 0), 30),
+                ],
+            },
+            {
+                'doctor_name': 'Dr. Taslima Akter',
+                'portal_email': 'dr.taslima@medisa.com',
+                'license': 'BMDC-DOC-7806',
+                'specialization': 'Psychiatrist',
+                'department': 'Psychiatry & Behavioral Health',
+                'hospital': 'Popular Medical College Hospital',
+                'location': 'Dhaka',
+                'education': 'MBBS, MPhil (Psychiatry)',
+                'experience': '10 years',
+                'experience_years': 10.0,
+                'focus_areas': 'Anxiety Disorders, Depression, Sleep Medicine, Stress Counseling',
+                'contact': '+8801777777106',
+                'bio': 'Consultant psychiatrist offering compassionate behavioral therapy and psychopharmacology.',
+                'fee': Decimal('1000.00'),
+                'schedules': [
+                    (0, time(16, 0), time(19, 30), 30),
+                    (1, time(16, 0), time(19, 30), 30),
+                    (3, time(16, 0), time(19, 30), 30),
+                    (5, time(15, 0), time(18, 0), 30),
+                ],
+            },
         ]
 
         doctors_by_name = {}
         for item in doctor_catalog:
-            doc_obj, _ = Doctor.objects.get_or_create(
-                doctor_name=item['doctor_name'],
+            name_parts = [p for p in item['doctor_name'].replace('Dr.', '').split() if p]
+            doc_u, _ = User.objects.get_or_create(
+                email=item['portal_email'],
                 defaults={
-                    'specialization': item['specialization'],
-                    'department': item['department'],
-                    'hospital': item['hospital'],
-                    'location': item['location'],
-                    'education': item['education'],
-                    'experience': item['experience'],
-                    'contact': item['contact'],
-                    'bio': item['bio'],
-                    'consultation_fee': item['fee'],
-                    'is_active': True,
-                }
+                    'first_name': name_parts[0] if name_parts else 'Doctor',
+                    'last_name': ' '.join(name_parts[1:]) if len(name_parts) > 1 else 'Specialist',
+                    'phone': item['contact'],
+                    'role': 'doctor',
+                    'password_hash': pw_hash,
+                },
             )
-            doc_obj.consultation_fee = item['fee']
-            doc_obj.department = item['department']
-            doc_obj.verification_tier = 'verified_partner'
-            doc_obj.city = item['location'] or 'Dhaka'
-            doc_obj.save(update_fields=['consultation_fee', 'department', 'verification_tier', 'city'])
+            if doc_u.role != 'doctor':
+                doc_u.role = 'doctor'
+                doc_u.save(update_fields=['role'])
+            HealthProfile.objects.get_or_create(user=doc_u)
+
+            doc_obj = (
+                Doctor.objects.filter(user=doc_u).first()
+                or Doctor.objects.filter(license_number=item['license']).first()
+                or Doctor.objects.filter(
+                    doctor_name__iexact=item['doctor_name'],
+                    specialization__iexact=item['specialization'],
+                ).first()
+            )
+            if not doc_obj:
+                doc_obj = Doctor.objects.create(
+                    user=doc_u,
+                    verification_tier='verified_partner',
+                    doctor_name=item['doctor_name'],
+                    specialization=item['specialization'],
+                    department=item['department'],
+                    hospital=item['hospital'],
+                    location=item['location'],
+                    city=item['location'] or 'Dhaka',
+                    education=item['education'],
+                    experience=item['experience'],
+                    experience_years=item.get('experience_years', 10.0),
+                    focus_areas=item.get('focus_areas', ''),
+                    license_number=item.get('license', ''),
+                    contact=item['contact'],
+                    bio=item['bio'],
+                    consultation_fee=item['fee'],
+                    is_active=True,
+                )
+            else:
+                if not doc_obj.user_id and not Doctor.objects.filter(user=doc_u).exclude(pk=doc_obj.pk).exists():
+                    doc_obj.user = doc_u
+                doc_obj.consultation_fee = item['fee']
+                doc_obj.department = item['department']
+                doc_obj.verification_tier = 'verified_partner'
+                doc_obj.city = item['location'] or 'Dhaka'
+                doc_obj.experience_years = item.get('experience_years', doc_obj.experience_years or 10.0)
+                if item.get('focus_areas') and not doc_obj.focus_areas:
+                    doc_obj.focus_areas = item['focus_areas']
+                if item.get('license') and not doc_obj.license_number:
+                    doc_obj.license_number = item['license']
+                doc_obj.save()
 
             for day, start_t, end_t, dur in item['schedules']:
                 DoctorAvailability.objects.update_or_create(
@@ -269,7 +465,7 @@ class Command(BaseCommand):
                 )
             format_doctor_availability_summary(doc_obj)
             doctors_by_name[item['doctor_name']] = doc_obj
-        self.stdout.write("  [OK] Doctor Schedules: Structured chamber hours & fees seeded for 6 specialists")
+        self.stdout.write(f"  [OK] Doctor Schedules: Structured chamber hours, fees & portal logins seeded for {len(doctor_catalog)} specialists")
 
         # 4. Hospital ERP Departments & Bed Allocation
         departments_data = [
@@ -956,6 +1152,39 @@ class Command(BaseCommand):
             AppointmentEvent.objects.create(appointment=a7, event_type='booked', actor_role='patient', actor_name='Tanvir Hasan', details='Booked 6:00 PM Dermatology slot.')
             AppointmentEvent.objects.create(appointment=a7, event_type='paid', actor_role='patient', actor_name='Tanvir Hasan', details=f'Paid ৳{doc_arif.consultation_fee} BDT via bKash.')
             AppointmentEvent.objects.create(appointment=a7, event_type='completed', actor_role='doctor', actor_name=doc_arif.doctor_name, details='Dermatology follow-up completed with SOAP notes.')
+
+        if not Invoice.objects.filter(invoice_id='INV-SEED-APPT-08').exists():
+            unclaimed_doc = Doctor.objects.filter(verification_tier='directory_unclaimed', is_active=True).first()
+            if unclaimed_doc:
+                dt_8 = _find_chamber_dt({6, 0, 1, 2, 3}, 18, 0, min_days_ahead=3)
+                a8 = Appointment.objects.create(
+                    user=sarah_user,
+                    doctor=unclaimed_doc,
+                    appointment_date=dt_8,
+                    consultation_type='in_person',
+                    duration_mins=30,
+                    fee_amount=unclaimed_doc.consultation_fee,
+                    payment_status='unpaid',
+                    notes='[Preferred: Evening (5 PM - 8 PM)] Seeking specialist evaluation via national directory.',
+                    status='pending',
+                )
+                Invoice.objects.create(
+                    invoice_id='INV-SEED-APPT-08',
+                    patient=sarah_user,
+                    doctor=unclaimed_doc,
+                    appointment=a8,
+                    service_type=f"{unclaimed_doc.specialization} Consultation ({unclaimed_doc.doctor_name})",
+                    amount=unclaimed_doc.consultation_fee,
+                    currency='BDT',
+                    status='pending',
+                )
+                AppointmentEvent.objects.create(
+                    appointment=a8,
+                    event_type='booked',
+                    actor_role='patient',
+                    actor_name='Sarah Rahman',
+                    details='Submitted directory slot request (Evening window); awaiting clinic confirmation.',
+                )
 
         self.stdout.write("  [OK] Real-Life Appointments, Payments, Reschedules, Refunds & Patient Reports seeded")
         self.stdout.write(self.style.SUCCESS("[SUCCESS] MediSA SaaS & ERP Database Seeding Complete!"))

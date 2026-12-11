@@ -61,6 +61,21 @@ def parse_experience_years(raw_val):
     return years, f"{years_int} years"
 
 
+def compute_realistic_fee(name, exp_years=0.0):
+    """Derive realistic Bangladesh chamber consultation fee (BDT) from seniority/title."""
+    low = (name or '').strip().lower()
+    years = float(exp_years or 0.0)
+    is_asst_or_assoc = 'asst.' in low or 'assoc.' in low or 'assistant prof' in low or 'associate prof' in low
+    is_full_prof = ('prof.' in low or 'professor' in low) and not is_asst_or_assoc
+    if is_full_prof or years >= 20.0:
+        return Decimal('1200.00')
+    if is_asst_or_assoc or years >= 12.0:
+        return Decimal('1000.00')
+    if years >= 6.0:
+        return Decimal('800.00')
+    return Decimal('700.00')
+
+
 class Command(BaseCommand):
     help = 'Bulk-import Bangladesh specialist directory from rag_pipeline/data/doctors.csv into Doctor table.'
 
@@ -76,6 +91,11 @@ class Command(BaseCommand):
             type=int,
             default=0,
             help='Optional maximum rows to import (0 = all rows)',
+        )
+        parser.add_argument(
+            '--update-fees',
+            action='store_true',
+            help='Update existing directory_unclaimed doctors to seniority-based realistic fees',
         )
 
     def handle(self, *args, **options):
@@ -145,7 +165,7 @@ class Command(BaseCommand):
                         education=education or None,
                         experience=exp_label or None,
                         experience_years=exp_years,
-                        consultation_fee=Decimal('800.00'),
+                        consultation_fee=compute_realistic_fee(name, exp_years),
                         bio=f"Specialist in {spec}." + (f" Focus: {focus[:180]}" if focus else ''),
                         is_active=True,
                     )
@@ -154,9 +174,21 @@ class Command(BaseCommand):
         if to_create:
             Doctor.objects.bulk_create(to_create, batch_size=1000)
 
+        updated_fees = 0
+        if options.get('update_fees'):
+            to_update = []
+            for doc in Doctor.objects.filter(verification_tier='directory_unclaimed'):
+                new_fee = compute_realistic_fee(doc.doctor_name, doc.experience_years)
+                if doc.consultation_fee != new_fee:
+                    doc.consultation_fee = new_fee
+                    to_update.append(doc)
+            if to_update:
+                Doctor.objects.bulk_update(to_update, ['consultation_fee'], batch_size=1000)
+                updated_fees = len(to_update)
+
         total_count = Doctor.objects.count()
         self.stdout.write(
             self.style.SUCCESS(
-                f"[OK] Imported {len(to_create)} directory doctors (skipped {skipped} duplicates/verified). Total DB doctors: {total_count}"
+                f"[OK] Imported {len(to_create)} directory doctors (skipped {skipped} duplicates/verified, updated {updated_fees} fees). Total DB doctors: {total_count}"
             )
         )
