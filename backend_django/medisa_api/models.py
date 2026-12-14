@@ -268,6 +268,7 @@ class Notification(models.Model):
         ('medication', 'Medication Reminder'),
         ('triage_alert', 'Urgent Triage Alert'),
         ('prescription', 'New Prescription Issued'),
+        ('clinical_report', 'Clinical Visit Report'),
         ('system', 'System Notice'),
     )
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
@@ -318,6 +319,9 @@ class Prescription(models.Model):
     medications_data = models.JSONField(default=list)  # list of {name, dosage, frequency, duration, instructions}
     advice = models.TextField(blank=True, null=True)
     follow_up_date = models.DateField(blank=True, null=True)
+    softcopy_object_key = models.CharField(max_length=255, blank=True, null=True)
+    softcopy_filename = models.CharField(max_length=255, blank=True, null=True)
+    softcopy_size = models.IntegerField(default=0)
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -497,3 +501,46 @@ class AppointmentEvent(models.Model):
 
     def __str__(self):
         return f"Appointment #{self.appointment_id} [{self.event_type}] by {self.actor_role}"
+
+
+class ClinicalReport(models.Model):
+    REPORT_TYPE_CHOICES = (
+        ('consultation', 'Consultation Report'),
+        ('follow_up', 'Follow-Up Visit Report'),
+        ('diagnostic', 'Diagnostic Assessment'),
+        ('discharge', 'Discharge / Summary Report'),
+    )
+    report_code = models.CharField(max_length=40, unique=True, db_index=True)
+    doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name='clinical_reports')
+    patient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='clinical_reports')
+    appointment = models.ForeignKey(Appointment, on_delete=models.SET_NULL, null=True, blank=True, related_name='clinical_reports')
+    prescription = models.ForeignKey(Prescription, on_delete=models.SET_NULL, null=True, blank=True, related_name='clinical_reports')
+    visit_number = models.PositiveIntegerField(default=1)
+    visit_date = models.DateTimeField(default=timezone.now)
+    report_type = models.CharField(max_length=40, choices=REPORT_TYPE_CHOICES, default='consultation')
+    title = models.CharField(max_length=255)
+    chief_complaint = models.TextField(blank=True, null=True)
+    examination_findings = models.TextField(blank=True, null=True)
+    diagnosis = models.CharField(max_length=255)
+    vitals_snapshot = models.JSONField(default=dict, blank=True)
+    medications_summary = models.JSONField(default=list, blank=True)
+    treatment_plan = models.TextField(blank=True, null=True)
+    recommendations = models.TextField(blank=True, null=True)
+    follow_up_date = models.DateField(blank=True, null=True)
+    softcopy_object_key = models.CharField(max_length=255, blank=True, null=True)
+    softcopy_filename = models.CharField(max_length=255, blank=True, null=True)
+    softcopy_mime_type = models.CharField(max_length=100, default='application/pdf')
+    softcopy_size = models.IntegerField(default=0)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'clinical_reports'
+        ordering = ['-visit_date', '-created_at']
+        indexes = [
+            models.Index(fields=['doctor', 'patient', '-visit_date'], name='idx_crep_doc_pat_visit'),
+            models.Index(fields=['patient', '-visit_date'], name='idx_crep_pat_visit'),
+        ]
+
+    def __str__(self):
+        return f"Report #{self.report_code} (Visit {self.visit_number}) - {self.patient.email} by {self.doctor.doctor_name}"
