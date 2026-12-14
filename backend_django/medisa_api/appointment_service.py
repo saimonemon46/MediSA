@@ -10,6 +10,7 @@ from .models import (
     Appointment,
     AppointmentEvent,
     AuditLog,
+    ClinicalReport,
     DoctorAvailability,
     FamilyMember,
     Invoice,
@@ -868,7 +869,7 @@ def serialize_appointment(appt, include_events=True, viewer_role='patient'):
     return payload
 
 
-def build_patient_history_payload(patient, viewer_role='doctor'):
+def build_patient_history_payload(patient, viewer_role='doctor', doctor=None):
     """Build complete longitudinal patient dossier (clinical, adherence, and billing) for doctors & admins."""
     hp = getattr(patient, 'health_profile', None)
     family = [
@@ -914,6 +915,10 @@ def build_patient_history_payload(patient, viewer_role='doctor'):
         .order_by('-appointment_date')
     ]
 
+    rx_qs = Prescription.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
+    if viewer_role == 'doctor' and doctor is not None:
+        rx_qs = rx_qs.filter(doctor=doctor)
+
     prescriptions = [
         {
             'id': p.id,
@@ -927,9 +932,50 @@ def build_patient_history_payload(patient, viewer_role='doctor'):
             'medications': p.medications_data or [],
             'advice': p.advice or '',
             'follow_up_date': p.follow_up_date.isoformat() if p.follow_up_date else None,
+            'softcopy_filename': p.softcopy_filename or f"{p.prescription_code}.pdf",
+            'softcopy_size': p.softcopy_size or 0,
+            'softcopy_url': f"/api/prescriptions/{p.id}/softcopy",
+            'download_url': f"/api/prescriptions/{p.id}/softcopy?download=1",
             'created_at': p.created_at.isoformat(),
         }
-        for p in Prescription.objects.filter(patient=patient).select_related('doctor').order_by('-created_at')
+        for p in rx_qs
+    ]
+
+    crep_qs = ClinicalReport.objects.filter(patient=patient).select_related('doctor', 'prescription').order_by('-visit_date', '-created_at')
+    if viewer_role == 'doctor' and doctor is not None:
+        crep_qs = crep_qs.filter(doctor=doctor)
+
+    clinical_reports = [
+        {
+            'id': cr.id,
+            'report_code': cr.report_code,
+            'doctor_id': cr.doctor_id,
+            'doctor_name': cr.doctor.doctor_name,
+            'doctor_specialization': cr.doctor.specialization,
+            'doctor_hospital': cr.doctor.hospital or '',
+            'appointment_id': cr.appointment_id,
+            'prescription_id': cr.prescription_id,
+            'prescription_code': cr.prescription.prescription_code if cr.prescription else None,
+            'visit_number': cr.visit_number,
+            'visit_date': cr.visit_date.isoformat(),
+            'report_type': cr.report_type,
+            'report_type_label': cr.get_report_type_display(),
+            'title': cr.title,
+            'chief_complaint': cr.chief_complaint or '',
+            'examination_findings': cr.examination_findings or '',
+            'diagnosis': cr.diagnosis,
+            'vitals_snapshot': cr.vitals_snapshot or {},
+            'medications_summary': cr.medications_summary or [],
+            'treatment_plan': cr.treatment_plan or '',
+            'recommendations': cr.recommendations or '',
+            'follow_up_date': cr.follow_up_date.isoformat() if cr.follow_up_date else None,
+            'softcopy_filename': cr.softcopy_filename or f"{cr.report_code}.pdf",
+            'softcopy_size': cr.softcopy_size or 0,
+            'softcopy_url': f"/api/clinical-reports/{cr.id}/softcopy",
+            'download_url': f"/api/clinical-reports/{cr.id}/softcopy?download=1",
+            'created_at': cr.created_at.isoformat(),
+        }
+        for cr in crep_qs
     ]
 
     lab_orders = [
@@ -1061,6 +1107,7 @@ def build_patient_history_payload(patient, viewer_role='doctor'):
         'family_members': family,
         'triage_reports': triage_reports,
         'appointments': appointments,
+        'clinical_reports': clinical_reports,
         'prescriptions': prescriptions,
         'lab_orders': lab_orders,
         'documents': documents,

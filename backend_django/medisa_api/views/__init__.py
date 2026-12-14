@@ -30,6 +30,7 @@ from .patient import (
     doctor_detail_view,
     doctors_resolve_view,
     patient_prescriptions_view,
+    patient_clinical_reports_view,
     reports_view,
     medications_view,
     upload_view,
@@ -45,6 +46,9 @@ from .doctor import (
     doctor_patient_history_view,
     doctor_prescriptions_view,
     doctor_patients_view,
+    doctor_reports_view,
+    clinical_report_softcopy_view,
+    prescription_softcopy_view,
 )
 
 from .admin_erp import (

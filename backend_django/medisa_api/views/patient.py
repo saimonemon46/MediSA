@@ -18,7 +18,7 @@ from django.views.decorators.http import require_http_methods
 from ..models import (
     User, HealthProfile, Doctor, DoctorAvailability, SymptomSession,
     TriageReport, Appointment, AppointmentEvent, MedicalDocument, MedicationSchedule,
-    Notification, PatientVital, Prescription, HospitalDepartment,
+    Notification, PatientVital, Prescription, ClinicalReport, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
@@ -1382,9 +1382,71 @@ def patient_prescriptions_view(request):
             'medications': p.medications_data or [],
             'advice': p.advice or '',
             'follow_up_date': p.follow_up_date.isoformat() if p.follow_up_date else None,
+            'softcopy_filename': p.softcopy_filename or f"{p.prescription_code}.pdf",
+            'softcopy_size': p.softcopy_size or 0,
+            'softcopy_url': f"/api/prescriptions/{p.id}/softcopy",
+            'download_url': f"/api/prescriptions/{p.id}/softcopy?download=1",
             'created_at': p.created_at.isoformat(),
         }
         for p in qs[:50]
     ]
     return JsonResponse({'success': True, 'prescriptions': items})
+
+
+@csrf_exempt
+def patient_clinical_reports_view(request):
+    """Return all doctor-generated clinical visit reports for a specific patient across all doctors."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    user_id = request.GET.get('user_id')
+    if not user_id or not str(user_id).strip().isdigit():
+        return JsonResponse({'success': False, 'message': 'user_id required'}, status=400)
+
+    auth_err = require_auth_if_enabled(request, owner_user_id=user_id)
+    if auth_err:
+        return auth_err
+
+    qs = (
+        ClinicalReport.objects.filter(patient_id=int(user_id))
+        .select_related('doctor', 'prescription')
+        .order_by('-visit_date', '-created_at')
+    )
+    items = [
+        {
+            'id': r.id,
+            'report_code': r.report_code,
+            'doctor_id': r.doctor_id,
+            'doctor_name': r.doctor.doctor_name,
+            'doctor_specialization': r.doctor.specialization,
+            'doctor_hospital': r.doctor.hospital or '',
+            'doctor_license': r.doctor.license_number or '',
+            'patient_id': r.patient_id,
+            'appointment_id': r.appointment_id,
+            'prescription_id': r.prescription_id,
+            'prescription_code': r.prescription.prescription_code if r.prescription else None,
+            'visit_number': r.visit_number,
+            'visit_date': r.visit_date.isoformat(),
+            'report_type': r.report_type,
+            'report_type_label': r.get_report_type_display(),
+            'title': r.title,
+            'chief_complaint': r.chief_complaint or '',
+            'examination_findings': r.examination_findings or '',
+            'diagnosis': r.diagnosis,
+            'vitals_snapshot': r.vitals_snapshot or {},
+            'medications_summary': r.medications_summary or [],
+            'treatment_plan': r.treatment_plan or '',
+            'recommendations': r.recommendations or '',
+            'follow_up_date': r.follow_up_date.isoformat() if r.follow_up_date else None,
+            'softcopy_filename': r.softcopy_filename or f"{r.report_code}.pdf",
+            'softcopy_size': r.softcopy_size or 0,
+            'softcopy_url': f"/api/clinical-reports/{r.id}/softcopy",
+            'download_url': f"/api/clinical-reports/{r.id}/softcopy?download=1",
+            'created_at': r.created_at.isoformat(),
+        }
+        for r in qs[:100]
+    ]
+    return JsonResponse({'success': True, 'reports': items})
 
