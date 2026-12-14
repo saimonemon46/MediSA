@@ -6,10 +6,11 @@ from django.utils import timezone
 from medisa_api.models import (
     User, HealthProfile, Doctor, DoctorAvailability, Appointment, AppointmentEvent,
     TriageReport, MedicationSchedule, Notification, MedicalDocument,
-    PatientVital, Prescription, HospitalDepartment,
+    PatientVital, Prescription, ClinicalReport, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from medisa_api.appointment_service import format_doctor_availability_summary
+from medisa_api.pdf_generator import store_clinical_report_softcopy, store_prescription_softcopy
 from medisa_api.views import hash_password
 
 
@@ -1187,4 +1188,226 @@ class Command(BaseCommand):
                 )
 
         self.stdout.write("  [OK] Real-Life Appointments, Payments, Reschedules, Refunds & Patient Reports seeded")
+
+        # ------------------------------------------------------------
+        # MULTI-VISIT, MULTI-DOCTOR CLINICAL REPORTS + PDF SOFTCOPIES
+        # ------------------------------------------------------------
+        doc_rahim = doctors_by_name.get('Dr. Rahim Ahmed') or doc_record
+        now_dt = timezone.now()
+
+        # Additional Prescription for John Doe by Dr. Nasrin Islam (to demonstrate per-doctor E-Rx isolation)
+        rx_nasrin, _ = Prescription.objects.get_or_create(
+            prescription_code='RX-SEED-NASRIN-001',
+            defaults={
+                'doctor': doc_nasrin,
+                'patient': patient_user,
+                'diagnosis': 'Chronic Eczematous Dermatitis (Mild)',
+                'clinical_notes': 'Dry erythematous patches on bilateral forearms; no secondary infection.',
+                'medications_data': [
+                    {'name': 'Cetirizine', 'dosage': '10mg', 'frequency': 'once_daily', 'timing': 'At bedtime', 'duration': '14 days'},
+                    {'name': 'Hydrocortisone Cream 1%', 'dosage': 'Topical', 'frequency': 'twice_daily', 'timing': 'Thin layer', 'duration': '10 days'},
+                ],
+                'advice': 'Use fragrance-free moisturizer twice daily and avoid harsh soaps.',
+                'follow_up_date': (now_dt + timedelta(days=14)).date(),
+            }
+        )
+
+        seed_reports = [
+            # John Doe + Dr. Rahim Ahmed (3 sequential visits)
+            {
+                'report_code': 'RPT-SEED-RAHIM-JOHN-01',
+                'doctor': doc_rahim,
+                'patient': patient_user,
+                'prescription': rx if 'rx' in locals() else None,
+                'visit_number': 1,
+                'visit_date': now_dt - timedelta(days=45),
+                'report_type': 'consultation',
+                'title': 'Initial Cardiology Consultation - Hypertension & Chest Tightness',
+                'chief_complaint': 'Intermittent chest tightness on exertion and elevated home BP readings (148/94 mmHg).',
+                'examination_findings': 'S1/S2 audible, no murmurs. Lungs clear bilaterally. Mild pedal edema absent.',
+                'diagnosis': 'Stage 2 Essential Hypertension',
+                'vitals_snapshot': {'bp': '148/94 mmHg', 'heart_rate': 86, 'temperature': 98.4, 'weight': 78.5},
+                'medications_summary': [
+                    {'name': 'Amlodipine', 'dosage': '5mg', 'frequency': 'Once daily', 'duration': '30 days'},
+                    {'name': 'Atorvastatin', 'dosage': '10mg', 'frequency': 'At bedtime', 'duration': '30 days'},
+                ],
+                'treatment_plan': 'Initiate Amlodipine 5mg OD and Atorvastatin 10mg HS. Order baseline Lipid Profile & ECG.',
+                'recommendations': 'DASH low-sodium diet (<2g/day), 30 min brisk walk 5x/week, daily BP log.',
+                'follow_up_date': (now_dt - timedelta(days=20)).date(),
+            },
+            {
+                'report_code': 'RPT-SEED-RAHIM-JOHN-02',
+                'doctor': doc_rahim,
+                'patient': patient_user,
+                'prescription': rx if 'rx' in locals() else None,
+                'visit_number': 2,
+                'visit_date': now_dt - timedelta(days=20),
+                'report_type': 'follow_up',
+                'title': 'Follow-Up Visit #2 - Blood Pressure & Lipid Response Review',
+                'chief_complaint': 'Follow-up after 3 weeks of antihypertensive therapy; mild morning headache resolved.',
+                'examination_findings': 'BP improved to 134/86 mmHg. Heart rate 76 bpm regular. ECG normal sinus rhythm.',
+                'diagnosis': 'Essential Hypertension (Improving on Therapy)',
+                'vitals_snapshot': {'bp': '134/86 mmHg', 'heart_rate': 76, 'temperature': 98.2, 'weight': 77.2},
+                'medications_summary': [
+                    {'name': 'Amlodipine', 'dosage': '5mg', 'frequency': 'Once daily', 'duration': '30 days'},
+                    {'name': 'Atorvastatin', 'dosage': '10mg', 'frequency': 'At bedtime', 'duration': '30 days'},
+                ],
+                'treatment_plan': 'Continue current regimen; no dose escalation required. Repeat fasting blood glucose.',
+                'recommendations': 'Maintain salt restriction and weight reduction trend; continue daily BP chart.',
+                'follow_up_date': (now_dt - timedelta(days=3)).date(),
+            },
+            {
+                'report_code': 'RPT-SEED-RAHIM-JOHN-03',
+                'doctor': doc_rahim,
+                'patient': patient_user,
+                'prescription': rx if 'rx' in locals() else None,
+                'visit_number': 3,
+                'visit_date': now_dt - timedelta(days=3),
+                'report_type': 'follow_up',
+                'title': 'Follow-Up Visit #3 - Target BP Achieved & Maintenance Plan',
+                'chief_complaint': 'Routine 3rd visit review; asymptomatic, no chest pain or dyspnea.',
+                'examination_findings': 'BP well-controlled at 124/80 mmHg. Cardiovascular exam unremarkable.',
+                'diagnosis': 'Controlled Essential Hypertension',
+                'vitals_snapshot': {'bp': '124/80 mmHg', 'heart_rate': 72, 'temperature': 98.4, 'weight': 76.0},
+                'medications_summary': [
+                    {'name': 'Amlodipine', 'dosage': '5mg', 'frequency': 'Once daily', 'duration': '60 days'},
+                    {'name': 'Atorvastatin', 'dosage': '10mg', 'frequency': 'At bedtime', 'duration': '60 days'},
+                ],
+                'treatment_plan': 'Maintain Amlodipine 5mg OD and Atorvastatin 10mg HS for 2 months.',
+                'recommendations': 'Quarterly cardiology follow-up and annual renal/lipid panel.',
+                'follow_up_date': (now_dt + timedelta(days=60)).date(),
+            },
+            # John Doe + Dr. Nasrin Islam (2 sequential visits — tests strict per-doctor isolation!)
+            {
+                'report_code': 'RPT-SEED-NASRIN-JOHN-01',
+                'doctor': doc_nasrin,
+                'patient': patient_user,
+                'prescription': rx_nasrin,
+                'visit_number': 1,
+                'visit_date': now_dt - timedelta(days=30),
+                'report_type': 'consultation',
+                'title': 'Dermatology Consultation - Forearm Eczematous Rash',
+                'chief_complaint': 'Pruritic dry plaques on bilateral forearms for 2 weeks.',
+                'examination_findings': 'Well-demarcated erythematous scaling patches without oozing or crusting.',
+                'diagnosis': 'Chronic Eczematous Dermatitis',
+                'vitals_snapshot': {'bp': '130/84 mmHg', 'heart_rate': 78, 'temperature': 98.4},
+                'medications_summary': rx_nasrin.medications_data,
+                'treatment_plan': 'Topical Hydrocortisone 1% BID for 10 days + Cetirizine 10mg HS for pruritus.',
+                'recommendations': 'Apply ceramide emollient immediately after bathing.',
+                'follow_up_date': (now_dt - timedelta(days=10)).date(),
+            },
+            {
+                'report_code': 'RPT-SEED-NASRIN-JOHN-02',
+                'doctor': doc_nasrin,
+                'patient': patient_user,
+                'prescription': rx_nasrin,
+                'visit_number': 2,
+                'visit_date': now_dt - timedelta(days=10),
+                'report_type': 'follow_up',
+                'title': 'Dermatology Follow-Up #2 - Resolution of Pruritic Plaques',
+                'chief_complaint': 'Follow-up evaluation; itching reduced by 85%.',
+                'examination_findings': 'Significant clearing of erythema; mild residual xerosis only.',
+                'diagnosis': 'Resolving Eczematous Dermatitis',
+                'vitals_snapshot': {'bp': '126/82 mmHg', 'heart_rate': 74, 'temperature': 98.3},
+                'medications_summary': [
+                    {'name': 'Ceramide Barrier Moisturizer', 'dosage': 'Topical', 'frequency': 'Twice daily', 'duration': 'Ongoing'},
+                ],
+                'treatment_plan': 'Taper off topical steroid; continue daily emollient maintenance.',
+                'recommendations': 'Avoid scented detergents; return if flare recurs.',
+                'follow_up_date': (now_dt + timedelta(days=30)).date(),
+            },
+            # John Doe + Dr. Karim Hossain (1 visit)
+            {
+                'report_code': 'RPT-SEED-KARIM-JOHN-01',
+                'doctor': doc_karim,
+                'patient': patient_user,
+                'prescription': None,
+                'visit_number': 1,
+                'visit_date': now_dt - timedelta(days=14),
+                'report_type': 'diagnostic',
+                'title': 'Neurology Assessment - Tension-Type Headache Evaluation',
+                'chief_complaint': 'Occasional bilateral band-like headache after long screen hours.',
+                'examination_findings': 'Cranial nerves II-XII intact. Motor power 5/5 all limbs. No papilledema.',
+                'diagnosis': 'Episodic Tension-Type Headache',
+                'vitals_snapshot': {'bp': '128/82 mmHg', 'heart_rate': 75, 'temperature': 98.4},
+                'medications_summary': [
+                    {'name': 'Paracetamol', 'dosage': '500mg', 'frequency': 'As needed for headache', 'duration': 'PRN'},
+                ],
+                'treatment_plan': 'Conservative ergonomics, hydration, and PRN analgesic only; no neuroimaging indicated.',
+                'recommendations': '20-20-20 screen break rule and 7-8 hours sleep hygiene.',
+                'follow_up_date': (now_dt + timedelta(days=45)).date(),
+            },
+            # Sarah Rahman + Dr. Rahim Ahmed (2 visits)
+            {
+                'report_code': 'RPT-SEED-RAHIM-SARAH-01',
+                'doctor': doc_rahim,
+                'patient': sarah_user,
+                'prescription': None,
+                'visit_number': 1,
+                'visit_date': now_dt - timedelta(days=25),
+                'report_type': 'consultation',
+                'title': 'Cardiology Evaluation - Mild Sinus Tachycardia',
+                'chief_complaint': 'Occasional palpitations after caffeine intake.',
+                'examination_findings': 'Heart rate 98 bpm regular, no gallop or murmur. Thyroid non-palpable.',
+                'diagnosis': 'Benign Sinus Tachycardia',
+                'vitals_snapshot': {'bp': '118/76 mmHg', 'heart_rate': 98, 'temperature': 98.4},
+                'medications_summary': [],
+                'treatment_plan': 'Order TSH & CBC to rule out anemia/hyperthyroidism; reduce caffeine.',
+                'recommendations': 'Increase oral hydration and track resting pulse.',
+                'follow_up_date': (now_dt - timedelta(days=5)).date(),
+            },
+            {
+                'report_code': 'RPT-SEED-RAHIM-SARAH-02',
+                'doctor': doc_rahim,
+                'patient': sarah_user,
+                'prescription': None,
+                'visit_number': 2,
+                'visit_date': now_dt - timedelta(days=5),
+                'report_type': 'follow_up',
+                'title': 'Cardiology Follow-Up #2 - Lab Review & Clearance',
+                'chief_complaint': 'Palpitations resolved after reducing coffee.',
+                'examination_findings': 'Resting HR 76 bpm, BP 116/74 mmHg. TSH and CBC within normal limits.',
+                'diagnosis': 'Resolved Caffeine-Induced Palpitations',
+                'vitals_snapshot': {'bp': '116/74 mmHg', 'heart_rate': 76, 'temperature': 98.4},
+                'medications_summary': [],
+                'treatment_plan': 'No pharmacotherapy required. Discharged from active cardiology follow-up.',
+                'recommendations': 'Limit caffeine to <=1 cup/day.',
+                'follow_up_date': None,
+            },
+            # Tanvir Hasan + Dr. Nasrin Islam (1 visit)
+            {
+                'report_code': 'RPT-SEED-NASRIN-TANVIR-01',
+                'doctor': doc_nasrin,
+                'patient': tanvir_user,
+                'prescription': None,
+                'visit_number': 1,
+                'visit_date': now_dt - timedelta(days=8),
+                'report_type': 'consultation',
+                'title': 'Dermatology Consultation - Seasonal Allergic Urticaria',
+                'chief_complaint': 'Transient raised wheals on trunk over 4 days.',
+                'examination_findings': 'Blanching edematous wheals without angioedema.',
+                'diagnosis': 'Acute Allergic Urticaria',
+                'vitals_snapshot': {'bp': '122/80 mmHg', 'heart_rate': 78, 'temperature': 98.5},
+                'medications_summary': [
+                    {'name': 'Fexofenadine', 'dosage': '120mg', 'frequency': 'Once daily', 'duration': '10 days'},
+                ],
+                'treatment_plan': 'Non-sedating antihistamine for 10 days; trigger diary.',
+                'recommendations': 'Avoid known seafood/dust triggers and wear breathable cotton.',
+                'follow_up_date': (now_dt + timedelta(days=10)).date(),
+            },
+        ]
+
+        for item in seed_reports:
+            crep, _ = ClinicalReport.objects.get_or_create(
+                report_code=item['report_code'],
+                defaults=item,
+            )
+            if not crep.softcopy_object_key:
+                store_clinical_report_softcopy(crep)
+
+        # Ensure all seeded prescriptions also have persisted PDF softcopies
+        for seeded_rx in Prescription.objects.filter(softcopy_object_key__isnull=True) | Prescription.objects.filter(softcopy_object_key=''):
+            store_prescription_softcopy(seeded_rx)
+
+        self.stdout.write("  [OK] Multi-visit, multi-doctor Clinical Reports & PDF softcopies seeded")
         self.stdout.write(self.style.SUCCESS("[SUCCESS] MediSA SaaS & ERP Database Seeding Complete!"))
