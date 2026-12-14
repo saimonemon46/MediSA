@@ -36,7 +36,10 @@ export default function DoctorDashboard() {
           </p>
         </div>
         <div className="header-actions">
-          <Link href="/doctor/prescriptions" className="btn btn-primary">
+          <Link href="/doctor/reports" className="btn btn-primary">
+            + Generate Patient Report
+          </Link>
+          <Link href="/doctor/prescriptions" className="btn btn-outline">
             + Write E-Prescription
           </Link>
           <Link href="/doctor/appointments" className="btn btn-outline">
@@ -60,7 +63,9 @@ export default function DoctorDashboard() {
         <div className="stat-card">
           <div className="stat-label">COMPLETED SESSIONS</div>
           <div className="stat-value text-green">{data?.stats?.completed_consultations ?? 0}</div>
-          <div className="stat-desc">E-Rx issued: {data?.stats?.prescriptions_issued ?? 0}</div>
+          <div className="stat-desc">
+            E-Rx issued: {data?.stats?.prescriptions_issued ?? 0} · Reports: {data?.stats?.clinical_reports_generated ?? 0}
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">TODAY&apos;S COLLECTED FEES</div>

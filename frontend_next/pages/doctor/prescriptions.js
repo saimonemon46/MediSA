@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
 import Layout from '../../components/Layout';
-import { getUser, getDjangoBase, fmtDate } from '../../lib/api';
+import { getUser, getDjangoBase, fmtDate, getAuthHeaders, openSoftcopyPdf } from '../../lib/api';
 
 export default function DoctorPrescriptions() {
   const router = useRouter();
@@ -25,7 +25,7 @@ export default function DoctorPrescriptions() {
 
   useEffect(() => {
     // Load patients
-    fetch(`${getDjangoBase()}/doctor/patients`)
+    fetch(`${getDjangoBase()}/doctor/patients`, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -50,7 +50,7 @@ export default function DoctorPrescriptions() {
     const user = getUser();
     const docId = user?.doctor?.id;
     const url = docId ? `${getDjangoBase()}/doctor/prescriptions?doctor_id=${docId}` : `${getDjangoBase()}/doctor/prescriptions`;
-    fetch(url)
+    fetch(url, { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((res) => {
         if (res.success) {
@@ -104,7 +104,7 @@ export default function DoctorPrescriptions() {
 
     fetch(`${getDjangoBase()}/doctor/prescriptions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     })
       .then((r) => r.json())
@@ -112,7 +112,9 @@ export default function DoctorPrescriptions() {
         if (res.success) {
           const patientObj = patients.find((p) => String(p.id) === String(selectedPatientId));
           setIssuedRx({
+            id: res.prescription_id,
             code: res.prescription_code,
+            softcopyUrl: res.softcopy_url,
             patientName: patientObj?.name || 'Patient',
             patientEmail: patientObj?.email || '',
             patientAge: patientObj?.dob || '32',
@@ -225,10 +227,28 @@ export default function DoctorPrescriptions() {
             </div>
           </div>
 
-          <div className="rx-actions-bar" style={{ display: 'flex', gap: '12px', marginTop: '24px' }}>
+          <div className="rx-actions-bar" style={{ display: 'flex', gap: '12px', marginTop: '24px', flexWrap: 'wrap' }}>
             <button className="btn btn-primary" onClick={() => window.print()}>
               🖨️ Print Prescription
             </button>
+            {issuedRx.id && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => openSoftcopyPdf(issuedRx.softcopyUrl || `/api/prescriptions/${issuedRx.id}/softcopy`, { download: false, filename: `${issuedRx.code}.pdf` })}
+                >
+                  View PDF Softcopy
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => openSoftcopyPdf(issuedRx.softcopyUrl || `/api/prescriptions/${issuedRx.id}/softcopy`, { download: true, filename: `${issuedRx.code}.pdf` })}
+                >
+                  Download PDF
+                </button>
+              </>
+            )}
             <button className="btn btn-outline" onClick={() => setIssuedRx(null)}>
               + Write Another Prescription
             </button>
@@ -422,7 +442,9 @@ export default function DoctorPrescriptions() {
                       key={rx.id}
                       className="history-rx-item"
                       onClick={() => setIssuedRx({
+                        id: rx.id,
                         code: rx.prescription_code,
+                        softcopyUrl: rx.softcopy_url,
                         patientName: rx.patient_name,
                         patientEmail: rx.patient_email,
                         patientBlood: '—',
@@ -446,6 +468,22 @@ export default function DoctorPrescriptions() {
                       <small style={{ color: 'var(--ink-muted)' }}>
                         {rx.medications ? `${rx.medications.length} drug(s) prescribed` : ''} • Click to view/print
                       </small>
+                      <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }} onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => openSoftcopyPdf(rx.softcopy_url || `/api/prescriptions/${rx.id}/softcopy`, { download: false, filename: `${rx.prescription_code}.pdf` })}
+                        >
+                          View PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => openSoftcopyPdf(rx.softcopy_url || `/api/prescriptions/${rx.id}/softcopy`, { download: true, filename: `${rx.prescription_code}.pdf` })}
+                        >
+                          Download
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

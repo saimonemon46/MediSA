@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, getDjangoBase, getFamilyQueryParam, getAuthHeaders } from '../lib/api';
+import { getUser, fmtDate, getDjangoBase, getFamilyQueryParam, getAuthHeaders, openSoftcopyPdf } from '../lib/api';
 
 // Safe parser for symptoms
 const parseSymptoms = (raw) => {
@@ -51,26 +52,53 @@ const resolveImagePath = (path) => {
 };
 
 export default function Reports() {
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState('doctor_reports'); // 'doctor_reports' | 'prescriptions' | 'triage'
   const [reports, setReports] = useState([]);
+  const [clinicalReports, setClinicalReports] = useState([]);
+  const [prescriptions, setPrescriptions] = useState([]);
   const [selectedReport, setSelectedReport] = useState(null);
+  const [selectedClinicalReport, setSelectedClinicalReport] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const loadReports = () => {
     const u = getUser();
     if (!u) return;
     setLoading(true);
-    fetch(`${getDjangoBase()}/reports?user_id=${u.id}${getFamilyQueryParam('&')}`, {
-      headers: getAuthHeaders(),
-    })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.success && Array.isArray(data.reports)) {
-          setReports(data.reports);
+    const headers = getAuthHeaders();
+    Promise.all([
+      fetch(`${getDjangoBase()}/clinical-reports?user_id=${u.id}`, { headers }).then((r) => r.json()).catch(() => null),
+      fetch(`${getDjangoBase()}/prescriptions?user_id=${u.id}`, { headers }).then((r) => r.json()).catch(() => null),
+      fetch(`${getDjangoBase()}/reports?user_id=${u.id}${getFamilyQueryParam('&')}`, { headers }).then((r) => r.json()).catch(() => null),
+    ])
+      .then(([clinRes, rxRes, triageRes]) => {
+        if (clinRes?.success && Array.isArray(clinRes.reports)) {
+          setClinicalReports(clinRes.reports);
+        } else {
+          setClinicalReports([]);
+        }
+        if (rxRes?.success && Array.isArray(rxRes.prescriptions)) {
+          setPrescriptions(rxRes.prescriptions);
+        } else {
+          setPrescriptions([]);
+        }
+        if (triageRes?.success && Array.isArray(triageRes.reports)) {
+          setReports(triageRes.reports);
+        } else {
+          setReports([]);
         }
       })
-      .catch(() => setReports([]))
       .finally(() => setLoading(false));
   };
+
+  useEffect(() => {
+    if (router.isReady && router.query.tab) {
+      const t = String(router.query.tab);
+      if (['doctor_reports', 'prescriptions', 'triage'].includes(t)) {
+        setActiveTab(t);
+      }
+    }
+  }, [router.isReady, router.query.tab]);
 
   useEffect(() => {
     loadReports();
@@ -88,14 +116,158 @@ export default function Reports() {
     <Layout activePage="reports">
       <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h1>My Triage Reports</h1>
-          <p>History of AI triage assessments, clinical guidance, and specialist recommendations</p>
+          <h1>My Clinical &amp; Triage Reports</h1>
+          <p>Doctor-generated visit reports, electronic prescriptions (PDF softcopies), and AI triage history</p>
         </div>
         <Link href="/symptom-chat" className="btn-primary">
           + New Triage Session
         </Link>
       </div>
 
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
+        {[
+          { id: 'doctor_reports', label: `Doctor Visit Reports (${clinicalReports.length})` },
+          { id: 'prescriptions', label: `Doctor Prescriptions (${prescriptions.length})` },
+          { id: 'triage', label: `AI Triage Reports (${reports.length})` },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className={`btn-tab ${activeTab === tab.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'doctor_reports' && (
+        <div className="card">
+          {loading ? (
+            <p className="text-muted" style={{ textAlign: 'center', padding: '24px' }}>Loading doctor visit reports...</p>
+          ) : clinicalReports.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '40px' }}>
+              <p className="text-muted">No doctor-generated visit reports yet.</p>
+              <Link href="/appointments" className="btn-primary" style={{ marginTop: '12px', display: 'inline-block' }}>
+                Book a Specialist Consultation
+              </Link>
+            </div>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Visit &amp; Date</th>
+                  <th>Doctor</th>
+                  <th>Diagnosis &amp; Report</th>
+                  <th>Type</th>
+                  <th>Softcopy Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {clinicalReports.map((cr) => (
+                  <tr key={cr.id}>
+                    <td>
+                      <span className="badge badge-low">Visit #{cr.visit_number}</span>
+                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginTop: '4px' }}>{fmtDate(cr.visit_date)}</div>
+                    </td>
+                    <td>
+                      <strong>{cr.doctor_name}</strong>
+                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{cr.doctor_specialization}</div>
+                    </td>
+                    <td>
+                      <strong>{cr.diagnosis}</strong>
+                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{cr.report_code} · {cr.title}</div>
+                    </td>
+                    <td><span className="badge">{cr.report_type_label}</span></td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button type="button" className="btn-ghost" style={{ padding: '6px 10px', fontSize: '13px' }} onClick={() => setSelectedClinicalReport(cr)}>
+                          Details
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => openSoftcopyPdf(cr.softcopy_url, { download: false, filename: cr.softcopy_filename })}
+                        >
+                          View PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => openSoftcopyPdf(cr.softcopy_url, { download: true, filename: cr.softcopy_filename })}
+                        >
+                          Download
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'prescriptions' && (
+        <div className="card">
+          {loading ? (
+            <p className="text-muted" style={{ textAlign: 'center', padding: '24px' }}>Loading doctor prescriptions...</p>
+          ) : prescriptions.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '40px' }}>
+              <p className="text-muted">No doctor-issued prescriptions recorded yet.</p>
+            </div>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Rx Code</th>
+                  <th>Date</th>
+                  <th>Doctor</th>
+                  <th>Diagnosis</th>
+                  <th>Medications</th>
+                  <th>Softcopy</th>
+                </tr>
+              </thead>
+              <tbody>
+                {prescriptions.map((rx) => (
+                  <tr key={rx.id}>
+                    <td><code>{rx.prescription_code}</code></td>
+                    <td>{fmtDate(rx.created_at)}</td>
+                    <td>
+                      <strong>{rx.doctor_name}</strong>
+                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{rx.doctor_specialization}</div>
+                    </td>
+                    <td><strong>{rx.diagnosis}</strong></td>
+                    <td style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>
+                      {(rx.medications || []).map((m) => `${m.name || m.medicine_name} ${m.dosage || ''}`).join(' · ') || '—'}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => openSoftcopyPdf(rx.softcopy_url || `/api/prescriptions/${rx.id}/softcopy`, { download: false, filename: `${rx.prescription_code}.pdf` })}
+                        >
+                          View PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => openSoftcopyPdf(rx.softcopy_url || `/api/prescriptions/${rx.id}/softcopy`, { download: true, filename: `${rx.prescription_code}.pdf` })}
+                        >
+                          Download
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'triage' && (
       <div className="card">
         {loading ? (
           <p className="text-muted" style={{ textAlign: 'center', padding: '24px' }}>Loading triage reports...</p>
@@ -147,6 +319,49 @@ export default function Reports() {
           </table>
         )}
       </div>
+      )}
+
+      {/* Doctor Clinical Report Detail Modal */}
+      {selectedClinicalReport && (
+        <div className="modal-backdrop show" onClick={() => setSelectedClinicalReport(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '680px' }}>
+            <div className="modal-header">
+              <div>
+                <div style={{ fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--teal)', fontWeight: 600, marginBottom: '2px' }}>
+                  {selectedClinicalReport.report_code} · Visit #{selectedClinicalReport.visit_number} ({fmtDate(selectedClinicalReport.visit_date)})
+                </div>
+                <h3>📋 {selectedClinicalReport.title}</h3>
+              </div>
+              <button className="modal-close" onClick={() => setSelectedClinicalReport(null)} aria-label="Close modal">✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '14px' }}>
+              <div><strong>Doctor:</strong> {selectedClinicalReport.doctor_name} ({selectedClinicalReport.doctor_specialization})</div>
+              <div><strong>Primary Diagnosis:</strong> {selectedClinicalReport.diagnosis}</div>
+              {selectedClinicalReport.chief_complaint && <div><strong>Chief Complaint:</strong> {selectedClinicalReport.chief_complaint}</div>}
+              {selectedClinicalReport.examination_findings && <div><strong>Examination Findings:</strong> {selectedClinicalReport.examination_findings}</div>}
+              {selectedClinicalReport.treatment_plan && <div><strong>Treatment Plan:</strong> {selectedClinicalReport.treatment_plan}</div>}
+              {selectedClinicalReport.recommendations && <div><strong>Recommendations:</strong> {selectedClinicalReport.recommendations}</div>}
+              {selectedClinicalReport.follow_up_date && <div><strong>Follow-Up Date:</strong> {fmtDate(selectedClinicalReport.follow_up_date)}</div>}
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '8px' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => openSoftcopyPdf(selectedClinicalReport.softcopy_url, { download: false, filename: selectedClinicalReport.softcopy_filename })}
+                >
+                  View PDF Softcopy
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => openSoftcopyPdf(selectedClinicalReport.softcopy_url, { download: true, filename: selectedClinicalReport.softcopy_filename })}
+                >
+                  Download PDF
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Detail Modal */}
       {selectedReport && (

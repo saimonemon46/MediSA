@@ -154,3 +154,48 @@ export function fmtTime(d) {
     return '';
   }
 }
+
+export async function openSoftcopyPdf(apiPath, { download = false, filename = 'document.pdf', extraParams = {} } = {}) {
+  if (typeof window === 'undefined' || !apiPath) return;
+  const cleanPath = apiPath.startsWith('/api/') ? apiPath.slice(4) : apiPath;
+  const sep = cleanPath.includes('?') ? '&' : '?';
+  const params = new URLSearchParams();
+  if (download && !cleanPath.includes('download=')) {
+    params.set('download', '1');
+  }
+  const u = getUser();
+  if (u?.role === 'doctor' && u?.doctor?.id && !extraParams.doctor_id) {
+    params.set('doctor_id', String(u.doctor.id));
+  } else if (u?.id && !extraParams.user_id) {
+    params.set('user_id', String(u.id));
+  }
+  Object.entries(extraParams || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+  });
+  const qs = params.toString();
+  const url = `${getDjangoBase()}${cleanPath}${qs ? `${sep}${qs}` : ''}`;
+
+  const res = await fetch(url, { headers: getAuthHeaders() });
+  if (!res.ok) {
+    let msg = `Failed to load softcopy (${res.status})`;
+    try {
+      const errData = await res.json();
+      if (errData?.message) msg = errData.message;
+    } catch {}
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  if (download) {
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+  } else {
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  }
+}

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, getDjangoBase, getActiveProfile, getFamilyQueryParam, getAuthHeaders } from '../lib/api';
+import { getUser, fmtDate, getDjangoBase, getActiveProfile, getFamilyQueryParam, getAuthHeaders, openSoftcopyPdf } from '../lib/api';
 
 const TABS = [
   { key: 'schedule', label: '💊 Medication Schedule' },
@@ -404,13 +404,29 @@ export default function MedicationsHub() {
                     </td>
                     <td>{rx.follow_up_date ? fmtDate(rx.follow_up_date) : '—'}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline"
-                        onClick={() => setSelectedRx(rx)}
-                      >
-                        View / Print Rx
-                      </button>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => setSelectedRx(rx)}
+                        >
+                          View / Print Rx
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => openSoftcopyPdf(rx.softcopy_url || `/api/prescriptions/${rx.id}/softcopy`, { download: false, filename: `${rx.prescription_code}.pdf` })}
+                        >
+                          View PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => openSoftcopyPdf(rx.softcopy_url || `/api/prescriptions/${rx.id}/softcopy`, { download: true, filename: `${rx.prescription_code}.pdf` })}
+                        >
+                          Download
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

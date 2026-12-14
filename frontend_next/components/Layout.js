@@ -132,6 +132,9 @@ export default function Layout({ children, activePage = 'dashboard' }) {
               <Link href="/doctor/appointments" className={activePage === 'doctor-appointments' ? 'active' : ''}>
                 <span className="nav-icon">▷</span> {t('nav_consultations', lang)}
               </Link>
+              <Link href="/doctor/reports" className={activePage === 'doctor-reports' ? 'active' : ''}>
+                <span className="nav-icon">📋</span> {t('nav_doctor_reports', lang)}
+              </Link>
               <Link href="/doctor/prescriptions" className={activePage === 'doctor-prescriptions' ? 'active' : ''}>
                 <span className="nav-icon">☤</span> {t('nav_erx', lang)}
               </Link>

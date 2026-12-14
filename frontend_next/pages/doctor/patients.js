@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import Layout from '../../components/Layout';
-import { getDjangoBase, getAiBase, fmtDate, fmtTime, getAuthHeaders } from '../../lib/api';
+import { getUser, getDjangoBase, getAiBase, fmtDate, fmtTime, getAuthHeaders, openSoftcopyPdf } from '../../lib/api';
 
 export default function DoctorPatients() {
   const router = useRouter();
@@ -20,7 +20,10 @@ export default function DoctorPatients() {
     if (!patientId) return;
     setLoadingHistory(true);
     setHistoryData(null);
-    fetch(`${getDjangoBase()}/doctor/patients/${patientId}/history`, {
+    const u = getUser();
+    const docId = u?.doctor?.id;
+    const qs = docId ? `?doctor_id=${docId}` : '';
+    fetch(`${getDjangoBase()}/doctor/patients/${patientId}/history${qs}`, {
       headers: getAuthHeaders(),
     })
       .then((r) => r.json())
@@ -69,8 +72,12 @@ export default function DoctorPatients() {
 
   const fetchPatients = (q = '') => {
     setLoading(true);
-    let url = `${getDjangoBase()}/doctor/patients`;
-    if (q) url += `?search=${encodeURIComponent(q)}`;
+    const u = getUser();
+    const params = new URLSearchParams();
+    if (u?.doctor?.id) params.set('doctor_id', String(u.doctor.id));
+    if (q) params.set('search', q);
+    const qs = params.toString();
+    const url = `${getDjangoBase()}/doctor/patients${qs ? `?${qs}` : ''}`;
 
     fetch(url, { headers: getAuthHeaders() })
       .then((r) => r.json())
@@ -115,7 +122,7 @@ export default function DoctorPatients() {
         <input
           type="text"
           className="form-control"
-          placeholder="Search patient by name or email..."
+          placeholder="Search patient by name, ID (e.g. 1 or PAT-1), or email..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -180,14 +187,22 @@ export default function DoctorPatients() {
         {/* Selected Patient Longitudinal Chart */}
         {selectedPatient && (
           <div className="card">
-            <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 className="card-title">Patient Clinical File</h3>
-              <Link
-                href={`/doctor/prescriptions?patient_id=${selectedPatient.id}`}
-                className="btn btn-sm btn-primary"
-              >
-                + Issue Rx
-              </Link>
+            <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <h3 className="card-title">Patient Clinical File (ID #{selectedPatient.id})</h3>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <Link
+                  href={`/doctor/reports?patient_id=${selectedPatient.id}`}
+                  className="btn btn-sm btn-outline"
+                >
+                  + Generate Report
+                </Link>
+                <Link
+                  href={`/doctor/prescriptions?patient_id=${selectedPatient.id}`}
+                  className="btn btn-sm btn-primary"
+                >
+                  + Issue Rx
+                </Link>
+              </div>
             </div>
             <div className="card-body">
               <div className="patient-profile-card">
@@ -205,7 +220,7 @@ export default function DoctorPatients() {
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '14px' }}>
                   {[
                     { id: 'overview', label: 'Overview & Vitals' },
-                    { id: 'reports', label: `Triage (${historyData?.triage_reports?.length ?? 0})` },
+                    { id: 'reports', label: `My Reports (${historyData?.clinical_reports?.length ?? 0}) & Triage (${historyData?.triage_reports?.length ?? 0})` },
                     { id: 'visits', label: `Visits (${historyData?.appointments?.length ?? 0})` },
                     { id: 'rx_labs', label: `Rx & Labs (${(historyData?.prescriptions?.length ?? 0) + (historyData?.lab_orders?.length ?? 0)})` },
                     { id: 'docs', label: `Docs (${historyData?.documents?.length ?? 0})` },
@@ -295,7 +310,10 @@ export default function DoctorPatients() {
                     )}
 
                     <div style={{ marginTop: '18px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                      <Link href={`/doctor/prescriptions?patient_id=${selectedPatient.id}`} className="btn btn-primary" style={{ flex: 1 }}>
+                      <Link href={`/doctor/reports?patient_id=${selectedPatient.id}`} className="btn btn-primary" style={{ flex: 1 }}>
+                        📋 Generate Visit Report
+                      </Link>
+                      <Link href={`/doctor/prescriptions?patient_id=${selectedPatient.id}`} className="btn btn-outline" style={{ flex: 1 }}>
                         📝 Write E-Prescription
                       </Link>
                       <Link href={`/doctor/lab-orders?patient_id=${selectedPatient.id}`} className="btn btn-outline" style={{ flex: 1 }}>
@@ -388,14 +406,54 @@ export default function DoctorPatients() {
                 {activeTab === 'rx_labs' && (
                   loadingHistory ? <p className="text-muted">Loading prescriptions and labs...</p> : (
                     <div style={{ maxHeight: '480px', overflowY: 'auto', fontSize: '13px' }}>
-                      <strong style={{ display: 'block', marginBottom: '6px' }}>Prescriptions</strong>
+                      <strong style={{ display: 'block', marginBottom: '6px' }}>My Generated Visit Reports ({historyData?.clinical_reports?.length ?? 0})</strong>
+                      {(historyData?.clinical_reports || []).length === 0 ? (
+                        <p className="text-muted">No visit reports generated by you for this patient yet.</p>
+                      ) : historyData.clinical_reports.map((cr) => (
+                        <div key={cr.id} style={{ padding: '10px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <strong>Visit #{cr.visit_number} · {cr.diagnosis}</strong>
+                            <span className="badge badge-low">{cr.report_code}</span>
+                          </div>
+                          <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginTop: '4px' }}>
+                            {fmtDate(cr.visit_date)} · {cr.title}
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => openSoftcopyPdf(cr.softcopy_url, { download: false, filename: cr.softcopy_filename })}
+                            >
+                              View PDF Softcopy
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              onClick={() => openSoftcopyPdf(cr.softcopy_url, { download: true, filename: cr.softcopy_filename })}
+                            >
+                              Download PDF
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+
+                      <strong style={{ display: 'block', margin: '12px 0 6px' }}>My Issued Prescriptions</strong>
                       {(historyData?.prescriptions || []).length === 0 ? (
-                        <p className="text-muted">No prescriptions issued.</p>
+                        <p className="text-muted">No prescriptions issued by you for this patient.</p>
                       ) : historyData.prescriptions.map((rx) => (
                         <div key={rx.id} style={{ padding: '10px', border: '1px solid var(--border)', borderRadius: '8px', marginBottom: '8px' }}>
                           <strong>{rx.prescription_code}</strong> — {rx.diagnosis}
                           <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginTop: '4px' }}>
                             {(rx.medications || []).map((m) => `${m.name} (${m.dosage})`).join(' · ')}
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              onClick={() => openSoftcopyPdf(rx.softcopy_url, { download: false, filename: rx.softcopy_filename })}
+                            >
+                              View Rx PDF
+                            </button>
                           </div>
                         </div>
                       ))}

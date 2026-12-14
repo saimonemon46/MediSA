@@ -856,6 +856,12 @@ export default function DoctorAppointments() {
                           {loadingCopilot ? 'Synthesizing...' : '🤖 AI Clinical Co-Pilot'}
                         </button>
                         <Link
+                          href={`/doctor/reports?patient_id=${selectedAppt.patient_id}&appointment_id=${selectedAppt.id}`}
+                          className="btn btn-outline"
+                        >
+                          📋 Generate Report
+                        </Link>
+                        <Link
                           href={`/doctor/prescriptions?patient_id=${selectedAppt.patient_id}&appointment_id=${selectedAppt.id}`}
                           className="btn btn-outline"
                         >
