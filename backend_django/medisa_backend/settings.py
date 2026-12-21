@@ -7,6 +7,12 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(BASE_DIR.parent / '.env')
+except ImportError:
+    pass
+
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'medisa-healthcare-secret-key-production-ready-2026')
 
 DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 't')

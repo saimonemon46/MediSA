@@ -397,7 +397,7 @@ def record_appointment_event(appointment, event_type, actor_role='system', actor
 
 
 @transaction.atomic
-def pay_appointment_fee(appointment, payment_method='bKash', actor_role='patient', actor_name=None):
+def pay_appointment_fee(appointment, payment_method='bKash', actor_role='patient', actor_name=None, transaction_ref=None):
     """Collect consultation fee, settle linked Invoice, auto-confirm pending appointment."""
     appt = Appointment.objects.select_for_update().select_related('doctor', 'user').get(pk=appointment.pk)
 
@@ -415,10 +415,10 @@ def pay_appointment_fee(appointment, payment_method='bKash', actor_role='patient
     if appt.payment_status == 'paid':
         return False, 'Consultation fee has already been paid for this appointment.', 400, None
 
-    method = (payment_method or 'bKash').strip() or 'bKash'
+    method = ((payment_method or 'bKash').strip() or 'bKash')[:40]
     clean_method = re.sub(r'[^A-Z0-9]', '', method.upper())[:8] or 'PAY'
     now = timezone.now()
-    txn_ref = f"TXN-{clean_method}-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    txn_ref = (transaction_ref or '').strip() or f"TXN-{clean_method}-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     fee = Decimal(str(appt.fee_amount or appt.doctor.consultation_fee or '500.00')).quantize(Decimal('0.01'))
 
     inv = appt.invoices.order_by('-created_at').first()

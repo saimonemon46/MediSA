@@ -381,6 +381,45 @@ class Invoice(models.Model):
         return f"Invoice {self.invoice_id} ({self.status}) - {self.amount} {self.currency}"
 
 
+class PaymentTransaction(models.Model):
+    STATUS_CHOICES = (
+        ('initiated', 'Initiated'),
+        ('validated', 'Validated'),
+        ('failed', 'Failed'),
+        ('cancelled', 'Cancelled'),
+        ('validation_failed', 'Validation Failed'),
+    )
+    tran_id = models.CharField(max_length=64, unique=True)
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='payment_transactions')
+    appointment = models.ForeignKey(Appointment, on_delete=models.SET_NULL, null=True, blank=True, related_name='payment_transactions')
+    patient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='payment_transactions')
+    gateway = models.CharField(max_length=32, default='sslcommerz_sandbox')
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=10, default='BDT')
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default='initiated')
+    session_key = models.CharField(max_length=128, blank=True, null=True)
+    gateway_url = models.TextField(blank=True, null=True)
+    val_id = models.CharField(max_length=128, blank=True, null=True)
+    bank_tran_id = models.CharField(max_length=128, blank=True, null=True)
+    card_type = models.CharField(max_length=80, blank=True, null=True)
+    card_brand = models.CharField(max_length=40, blank=True, null=True)
+    card_issuer = models.CharField(max_length=80, blank=True, null=True)
+    return_to = models.CharField(max_length=40, default='invoices')
+    error_message = models.TextField(blank=True, null=True)
+    raw_init_response = models.JSONField(default=dict, blank=True)
+    raw_validation_response = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+    validated_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        db_table = 'payment_transactions'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"PaymentTransaction {self.tran_id} ({self.status}) - {self.amount} {self.currency}"
+
+
 class AuditLog(models.Model):
     action = models.CharField(max_length=100)
     actor = models.CharField(max_length=150)
