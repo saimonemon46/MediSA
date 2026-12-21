@@ -1,6 +1,6 @@
 from django.urls import path
 from .views import (
-    login_view, register_view, dashboard_view,
+    login_view, register_view, demo_doctors_view, dashboard_view,
     appointments_view, appointment_pay_view, appointment_reschedule_view,
     appointment_cancel_view, appointment_history_view, doctor_slots_view,
     doctor_detail_view, doctors_resolve_view, patient_prescriptions_view,
@@ -17,7 +17,12 @@ from .views import (
     admin_hospital_erp_view, admin_analytics_view,
     vitals_view, notifications_view, emergency_card_view,
     invoices_view, family_members_view, lab_orders_view,
-    medication_adherence_view, queue_token_view
+    medication_adherence_view, queue_token_view,
+    sslcommerz_config_view, sslcommerz_init_view,
+    sslcommerz_success_view, sslcommerz_fail_view,
+    sslcommerz_cancel_view, sslcommerz_ipn_view, sslcommerz_status_view,
+    payment_status_view, stripe_config_view, stripe_init_view,
+    stripe_success_view, stripe_cancel_view, stripe_webhook_view
 )
 
 urlpatterns = [
@@ -26,6 +31,8 @@ urlpatterns = [
     path('auth/login/', login_view, name='api_login_slash'),
     path('auth/register', register_view, name='api_register'),
     path('auth/register/', register_view, name='api_register_slash'),
+    path('auth/demo-doctors', demo_doctors_view, name='api_demo_doctors'),
+    path('auth/demo-doctors/', demo_doctors_view, name='api_demo_doctors_slash'),
     path('dashboard', dashboard_view, name='api_dashboard'),
     path('dashboard/', dashboard_view, name='api_dashboard_slash'),
     path('appointments', appointments_view, name='api_appointments'),
@@ -120,4 +127,34 @@ urlpatterns = [
     path('medications/adherence/', medication_adherence_view, name='api_medication_adherence_slash'),
     path('erp/queue-tokens', queue_token_view, name='api_queue_tokens'),
     path('erp/queue-tokens/', queue_token_view, name='api_queue_tokens_slash'),
+
+    # SSLCommerz Sandbox Payment Gateway Endpoints
+    path('payments/sslcommerz/config', sslcommerz_config_view, name='api_sslcommerz_config'),
+    path('payments/sslcommerz/config/', sslcommerz_config_view, name='api_sslcommerz_config_slash'),
+    path('payments/sslcommerz/init', sslcommerz_init_view, name='api_sslcommerz_init'),
+    path('payments/sslcommerz/init/', sslcommerz_init_view, name='api_sslcommerz_init_slash'),
+    path('payments/sslcommerz/success', sslcommerz_success_view, name='api_sslcommerz_success'),
+    path('payments/sslcommerz/success/', sslcommerz_success_view, name='api_sslcommerz_success_slash'),
+    path('payments/sslcommerz/fail', sslcommerz_fail_view, name='api_sslcommerz_fail'),
+    path('payments/sslcommerz/fail/', sslcommerz_fail_view, name='api_sslcommerz_fail_slash'),
+    path('payments/sslcommerz/cancel', sslcommerz_cancel_view, name='api_sslcommerz_cancel'),
+    path('payments/sslcommerz/cancel/', sslcommerz_cancel_view, name='api_sslcommerz_cancel_slash'),
+    path('payments/sslcommerz/ipn', sslcommerz_ipn_view, name='api_sslcommerz_ipn'),
+    path('payments/sslcommerz/ipn/', sslcommerz_ipn_view, name='api_sslcommerz_ipn_slash'),
+    path('payments/sslcommerz/status/<str:tran_id>', sslcommerz_status_view, name='api_sslcommerz_status'),
+    path('payments/sslcommerz/status/<str:tran_id>/', sslcommerz_status_view, name='api_sslcommerz_status_slash'),
+
+    # Stripe Test Mode Payment Gateway Endpoints
+    path('payments/stripe/config', stripe_config_view, name='api_stripe_config'),
+    path('payments/stripe/config/', stripe_config_view, name='api_stripe_config_slash'),
+    path('payments/stripe/init', stripe_init_view, name='api_stripe_init'),
+    path('payments/stripe/init/', stripe_init_view, name='api_stripe_init_slash'),
+    path('payments/stripe/success', stripe_success_view, name='api_stripe_success'),
+    path('payments/stripe/success/', stripe_success_view, name='api_stripe_success_slash'),
+    path('payments/stripe/cancel', stripe_cancel_view, name='api_stripe_cancel'),
+    path('payments/stripe/cancel/', stripe_cancel_view, name='api_stripe_cancel_slash'),
+    path('payments/stripe/webhook', stripe_webhook_view, name='api_stripe_webhook'),
+    path('payments/stripe/webhook/', stripe_webhook_view, name='api_stripe_webhook_slash'),
+    path('payments/status/<str:tran_id>', payment_status_view, name='api_payment_status'),
+    path('payments/status/<str:tran_id>/', payment_status_view, name='api_payment_status_slash'),
 ]

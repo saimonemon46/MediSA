@@ -17,6 +17,7 @@ from .auth import (
     register_view,
     profile_view,
     health_view,
+    demo_doctors_view,
 )
 
 from .patient import (
@@ -70,4 +71,20 @@ from .clinical import (
     lab_orders_view,
     medication_adherence_view,
     queue_token_view,
+)
+
+from .payments import (
+    sslcommerz_config_view,
+    sslcommerz_init_view,
+    sslcommerz_success_view,
+    sslcommerz_fail_view,
+    sslcommerz_cancel_view,
+    sslcommerz_ipn_view,
+    sslcommerz_status_view,
+    payment_status_view,
+    stripe_config_view,
+    stripe_init_view,
+    stripe_success_view,
+    stripe_cancel_view,
+    stripe_webhook_view,
 )

@@ -89,6 +89,32 @@ def login_view(request):
         return JsonResponse({'success': False, 'message': f'Server error: {str(e)}'}, status=500)
 
 
+@csrf_exempt
+def demo_doctors_view(request):
+    """List all doctor accounts linked to a Doctor profile for quick dev/demo login."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    qs = Doctor.objects.filter(user__isnull=False).select_related('user').order_by('id')
+    return JsonResponse({
+        'success': True,
+        'doctors': [
+            {
+                'user_id': d.user_id,
+                'doctor_id': d.id,
+                'email': d.user.email,
+                'doctor_name': d.doctor_name,
+                'specialization': d.specialization,
+                'hospital': d.hospital or '',
+                'verification_tier': d.verification_tier,
+            }
+            for d in qs
+        ],
+    })
+
+
 
 @csrf_exempt
 def register_view(request):
