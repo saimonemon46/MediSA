@@ -9,12 +9,28 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [doctorProfiles, setDoctorProfiles] = useState([]);
+  const [selectedDoctorEmail, setSelectedDoctorEmail] = useState('');
 
   const fillDemo = (demoEmail, demoPass) => {
     setEmail(demoEmail);
     setPassword(demoPass);
     setError('');
   };
+
+  useEffect(() => {
+    fetch(`${getDjangoBase()}/auth/demo-doctors`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (res?.success && Array.isArray(res.doctors)) {
+          setDoctorProfiles(res.doctors);
+          if (res.doctors.length > 0) {
+            setSelectedDoctorEmail(res.doctors[0].email);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!router.isReady) return;
@@ -24,8 +40,7 @@ export default function Login() {
     else if (demo === 'admin') fillDemo('admin@medisa.com', 'password123');
   }, [router.isReady, router.query.demo]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const performLogin = async (loginEmail, loginPassword) => {
     setError('');
     setLoading(true);
 
@@ -33,7 +48,7 @@ export default function Login() {
       const res = await fetch(`${getDjangoBase()}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
       const data = await res.json();
 
@@ -59,6 +74,11 @@ export default function Login() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    await performLogin(email, password);
   };
 
   return (
@@ -108,6 +128,45 @@ export default function Login() {
                 🛡️ Admin<br /><span style={{ opacity: 0.8 }}>Hospital ERP</span>
               </button>
             </div>
+
+            {doctorProfiles.length > 0 && (
+              <div style={{ marginTop: '10px', padding: '10px', borderRadius: '10px', background: 'var(--cream)', border: '1px solid var(--border)' }}>
+                <small style={{ fontWeight: 'bold', color: 'var(--ink-muted)', display: 'block', marginBottom: '6px' }}>
+                  🩺 All Doctor Profiles ({doctorProfiles.length}):
+                </small>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <select
+                    aria-label="Select doctor profile"
+                    className="form-control"
+                    style={{ fontSize: '12px', padding: '7px 10px', flex: 1, minWidth: 0 }}
+                    value={selectedDoctorEmail}
+                    onChange={(e) => {
+                      const nextEmail = e.target.value;
+                      setSelectedDoctorEmail(nextEmail);
+                      fillDemo(nextEmail, 'password123');
+                    }}
+                  >
+                    {doctorProfiles.map((doc) => (
+                      <option key={doc.doctor_id} value={doc.email}>
+                        {doc.doctor_name} — {doc.specialization}{doc.hospital ? ` (${doc.hospital})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={loading || !selectedDoctorEmail}
+                    style={{ padding: '7px 12px', fontSize: '12px', borderRadius: '8px', whiteSpace: 'nowrap' }}
+                    onClick={() => {
+                      fillDemo(selectedDoctorEmail, 'password123');
+                      performLogin(selectedDoctorEmail, 'password123');
+                    }}
+                  >
+                    Login →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {error && <div className="form-error show">{error}</div>}
