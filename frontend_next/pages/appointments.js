@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, fmtDate, fmtTime, getDjangoBase, getFamilyQueryParam, getAuthHeaders } from '../lib/api';
-
-const PAYMENT_METHODS = ['bKash', 'Nagad', 'Card', 'SSLCommerz'];
+import { getUser, fmtDate, fmtTime, getDjangoBase, getFamilyQueryParam, getAuthHeaders, initiateSslcommerzPayment, initiateStripePayment } from '../lib/api';
 
 export default function Appointments() {
   const [appointments, setAppointments] = useState([]);
@@ -13,7 +11,7 @@ export default function Appointments() {
 
   // Pay Modal State
   const [payTarget, setPayTarget] = useState(null);
-  const [paymentMethod, setPaymentMethod] = useState('bKash');
+  const [gateway, setGateway] = useState('stripe');
   const [actionBusy, setActionBusy] = useState(false);
 
   // Reschedule Modal State
@@ -53,6 +51,21 @@ export default function Appointments() {
       .catch(() => setAppointments([]))
       .finally(() => setLoading(false));
   };
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPayTarget(null);
+        setReschedTarget(null);
+        setCancelTarget(null);
+        setHistoryTarget(null);
+      }
+    };
+    if (payTarget || reschedTarget || cancelTarget || historyTarget) {
+      window.addEventListener('keydown', onKeyDown);
+    }
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [payTarget, reschedTarget, cancelTarget, historyTarget]);
 
   useEffect(() => {
     loadAppointments();
@@ -111,24 +124,19 @@ export default function Appointments() {
     setActionBusy(true);
     setModalError('');
     try {
-      const res = await fetch(`${getDjangoBase()}/appointments/${payTarget.id}/pay`, {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ payment_method: paymentMethod }),
+      const initiator = gateway === 'sslcommerz' ? initiateSslcommerzPayment : initiateStripePayment;
+      const { ok, data } = await initiator({
+        appointmentId: payTarget.id,
+        invoiceId: payTarget.invoice_id || null,
+        returnTo: 'appointments',
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setBanner({
-          type: 'success',
-          text: `Payment confirmed (${data.transaction_ref || paymentMethod}). Appointment #${payTarget.id} is confirmed.`,
-        });
-        setPayTarget(null);
-        loadAppointments();
-      } else {
-        setModalError(data.message || 'Payment failed.');
+      if (ok && data?.gateway_url) {
+        window.location.href = data.gateway_url;
+        return;
       }
+      setModalError(data?.message || 'Unable to initiate payment checkout.');
     } catch {
-      setModalError('Network error while processing payment.');
+      setModalError('Network error while connecting to payment gateway.');
     } finally {
       setActionBusy(false);
     }
@@ -402,7 +410,6 @@ export default function Appointments() {
                         <button
                           onClick={() => {
                             setPayTarget(a);
-                            setPaymentMethod('bKash');
                             setModalError('');
                           }}
                           className="btn-primary"
@@ -459,7 +466,7 @@ export default function Appointments() {
             </div>
             <form onSubmit={handlePaySubmit}>
               <div className="modal-body">
-                <div style={{ background: 'var(--teal-light)', padding: '12px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '13px' }}>
+                <div className="modal-summary-card">
                   <strong>{payTarget.doctor_name}</strong> ({payTarget.specialization})<br />
                   Date: {fmtDate(payTarget.appointment_date)} at {fmtTime(payTarget.appointment_date)}<br />
                   Amount Due: <strong>৳{payTarget.fee_amount || payTarget.consultation_fee} BDT</strong>
@@ -467,25 +474,35 @@ export default function Appointments() {
                 {modalError && <div className="form-error show mb-16">{modalError}</div>}
                 <div className="form-group">
                   <label>Select Payment Gateway</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                    {PAYMENT_METHODS.map((pm) => (
-                      <button
-                        key={pm}
-                        type="button"
-                        onClick={() => setPaymentMethod(pm)}
-                        className={paymentMethod === pm ? 'btn-primary' : 'btn-ghost'}
-                        style={{ padding: '10px', fontSize: '13px', border: '1px solid var(--border)' }}
-                      >
-                        {pm}
-                      </button>
-                    ))}
+                  <div className="segment-group">
+                    <button
+                      type="button"
+                      onClick={() => setGateway('stripe')}
+                      className={`segment-btn${gateway === 'stripe' ? ' active' : ''}`}
+                    >
+                      Stripe (Test Mode)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGateway('sslcommerz')}
+                      className={`segment-btn${gateway === 'sslcommerz' ? ' active' : ''}`}
+                    >
+                      SSLCommerz (Sandbox)
+                    </button>
+                  </div>
+                  <div className="gateway-hint">
+                    {gateway === 'stripe'
+                      ? 'Redirects to Stripe Test Checkout (use test card 4242 4242 4242 4242).'
+                      : 'Redirects to SSLCommerz Sandbox (supports test bKash, Nagad, Rocket & Card).'}
                   </div>
                 </div>
               </div>
               <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                 <button type="button" className="btn-ghost" onClick={() => setPayTarget(null)}>Close</button>
                 <button type="submit" className="btn-primary" disabled={actionBusy}>
-                  {actionBusy ? 'Processing...' : `Pay ৳${payTarget.fee_amount || payTarget.consultation_fee} via ${paymentMethod}`}
+                  {actionBusy
+                    ? 'Redirecting...'
+                    : `Pay ৳${payTarget.fee_amount || payTarget.consultation_fee} via ${gateway === 'stripe' ? 'Stripe Test' : 'SSLCommerz'}`}
                 </button>
               </div>
             </form>
@@ -519,16 +536,17 @@ export default function Appointments() {
                       <input
                         type="date"
                         min={todayIso()}
+                        className="form-control"
                         value={reschedDateOnly}
                         onChange={(e) => {
                           setReschedDateOnly(e.target.value);
                           setReschedSlot('');
                           fetchSlots(reschedTarget.doctor_id, e.target.value, reschedTarget.id, false);
                         }}
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--border)', marginBottom: '8px' }}
+                        style={{ marginBottom: '8px' }}
                       />
                       {Array.isArray(slotInfo.next_available_dates) && slotInfo.next_available_dates.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        <div className="segment-group--wrap">
                           {slotInfo.next_available_dates.map((dItem) => (
                             <button
                               key={dItem.date}
@@ -538,8 +556,7 @@ export default function Appointments() {
                                 setReschedSlot('');
                                 fetchSlots(reschedTarget.doctor_id, dItem.date, reschedTarget.id, false);
                               }}
-                              className={reschedDateOnly === dItem.date ? 'btn-primary' : 'btn-ghost'}
-                              style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid var(--border)' }}
+                              className={`segment-btn segment-btn--sm${reschedDateOnly === dItem.date ? ' active' : ''}`}
                             >
                               {dItem.label} ({dItem.open_slots})
                             </button>
@@ -552,19 +569,15 @@ export default function Appointments() {
                       {slotsLoading ? (
                         <p className="text-muted" style={{ fontSize: '13px' }}>Loading open slots...</p>
                       ) : slotInfo.slots && slotInfo.slots.length > 0 ? (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                        <div className="segment-group--slots">
                           {slotInfo.slots.map((s) => (
                             <button
                               key={s.datetime}
                               type="button"
                               disabled={!s.available}
                               onClick={() => setReschedSlot(s.datetime)}
-                              className={reschedSlot === s.datetime ? 'btn-primary' : 'btn-ghost'}
+                              className={`segment-btn segment-btn--sm${reschedSlot === s.datetime ? ' active' : ''}`}
                               style={{
-                                padding: '8px 6px',
-                                fontSize: '12px',
-                                border: '1px solid var(--border)',
-                                opacity: s.available ? 1 : 0.45,
                                 textDecoration: s.reason === 'booked' ? 'line-through' : 'none',
                               }}
                             >
@@ -582,10 +595,10 @@ export default function Appointments() {
                     <label>New Date &amp; Time</label>
                     <input
                       type="datetime-local"
+                      className="form-control"
                       value={reschedSlot}
                       onChange={(e) => setReschedSlot(e.target.value)}
                       required
-                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border)' }}
                     />
                   </div>
                 )}
@@ -594,10 +607,10 @@ export default function Appointments() {
                   <label>Reason for Rescheduling (optional)</label>
                   <input
                     type="text"
+                    className="form-control"
                     value={reschedReason}
                     onChange={(e) => setReschedReason(e.target.value)}
                     placeholder="e.g. Office conflict, travel..."
-                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--border)' }}
                   />
                 </div>
               </div>
@@ -650,10 +663,10 @@ export default function Appointments() {
                   <label>Cancellation Reason</label>
                   <textarea
                     rows={3}
+                    className="form-control"
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
                     placeholder="Why are you cancelling this consultation?"
-                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border)', font: 'inherit' }}
                   />
                 </div>
               </div>

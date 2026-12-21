@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, fmtDate, getAuthHeaders } from '../lib/api';
-
-const PAYMENT_METHODS = ['bKash', 'Nagad', 'Card', 'SSLCommerz'];
+import { getUser, getDjangoBase, fmtDate, getAuthHeaders, initiateSslcommerzPayment, initiateStripePayment } from '../lib/api';
 
 export default function InvoicesPage() {
   const [invoices, setInvoices] = useState([]);
@@ -11,8 +9,8 @@ export default function InvoicesPage() {
   const [filter, setFilter] = useState('all');
   const [banner, setBanner] = useState('');
   const [payInvoice, setPayInvoice] = useState(null);
+  const [gateway, setGateway] = useState('stripe');
   const [receiptInvoice, setReceiptInvoice] = useState(null);
-  const [paymentMethod, setPaymentMethod] = useState('bKash');
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState('');
 
@@ -37,6 +35,17 @@ export default function InvoicesPage() {
   };
 
   useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPayInvoice(null);
+        setReceiptInvoice(null);
+      }
+    };
+    if (payInvoice || receiptInvoice) window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [payInvoice, receiptInvoice]);
+
+  useEffect(() => {
     loadInvoices();
   }, []);
 
@@ -46,25 +55,18 @@ export default function InvoicesPage() {
     setPaying(true);
     setPayError('');
     try {
-      const res = await fetch(`${getDjangoBase()}/invoices`, {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          action: 'pay',
-          invoice_id: payInvoice.invoice_id,
-          payment_method: paymentMethod,
-        }),
+      const initiator = gateway === 'sslcommerz' ? initiateSslcommerzPayment : initiateStripePayment;
+      const { ok, data } = await initiator({
+        invoiceId: payInvoice.invoice_id,
+        returnTo: 'invoices',
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setBanner(`Invoice ${payInvoice.invoice_id} paid via ${paymentMethod} (Ref: ${data.transaction_ref}).`);
-        setPayInvoice(null);
-        loadInvoices();
-      } else {
-        setPayError(data.message || 'Payment failed.');
+      if (ok && data?.gateway_url) {
+        window.location.href = data.gateway_url;
+        return;
       }
+      setPayError(data?.message || 'Unable to initiate payment checkout.');
     } catch {
-      setPayError('Network error while paying invoice.');
+      setPayError('Network error while connecting to payment gateway.');
     } finally {
       setPaying(false);
     }
@@ -219,7 +221,6 @@ export default function InvoicesPage() {
                         style={{ padding: '4px 10px', fontSize: '12px' }}
                         onClick={() => {
                           setPayInvoice(inv);
-                          setPaymentMethod('bKash');
                           setPayError('');
                         }}
                       >
@@ -254,32 +255,42 @@ export default function InvoicesPage() {
             </div>
             <form onSubmit={handlePaySubmit}>
               <div className="modal-body">
-                <div style={{ background: 'var(--teal-light)', padding: '12px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '13px' }}>
+                <div className="modal-summary-card">
                   <strong>{payInvoice.service_type}</strong><br />
                   Amount Due: <strong>৳{payInvoice.amount} {payInvoice.currency}</strong>
                 </div>
                 {payError && <div className="form-error show mb-16">{payError}</div>}
                 <div className="form-group">
-                  <label>Payment Method</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                    {PAYMENT_METHODS.map((pm) => (
-                      <button
-                        key={pm}
-                        type="button"
-                        onClick={() => setPaymentMethod(pm)}
-                        className={paymentMethod === pm ? 'btn-primary' : 'btn-ghost'}
-                        style={{ padding: '10px', fontSize: '13px', border: '1px solid var(--border)' }}
-                      >
-                        {pm}
-                      </button>
-                    ))}
+                  <label>Select Payment Gateway</label>
+                  <div className="segment-group">
+                    <button
+                      type="button"
+                      onClick={() => setGateway('stripe')}
+                      className={`segment-btn${gateway === 'stripe' ? ' active' : ''}`}
+                    >
+                      Stripe (Test Mode)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGateway('sslcommerz')}
+                      className={`segment-btn${gateway === 'sslcommerz' ? ' active' : ''}`}
+                    >
+                      SSLCommerz (Sandbox)
+                    </button>
+                  </div>
+                  <div className="gateway-hint">
+                    {gateway === 'stripe'
+                      ? 'Redirects to Stripe Test Checkout (use test card 4242 4242 4242 4242).'
+                      : 'Redirects to SSLCommerz Sandbox (supports test bKash, Nagad, Rocket & Card).'}
                   </div>
                 </div>
               </div>
               <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                 <button type="button" className="btn-ghost" onClick={() => setPayInvoice(null)}>Cancel</button>
                 <button type="submit" className="btn-primary" disabled={paying}>
-                  {paying ? 'Processing...' : `Pay ৳${payInvoice.amount} via ${paymentMethod}`}
+                  {paying
+                    ? 'Redirecting...'
+                    : `Pay ৳${payInvoice.amount} via ${gateway === 'stripe' ? 'Stripe Test' : 'SSLCommerz'}`}
                 </button>
               </div>
             </form>

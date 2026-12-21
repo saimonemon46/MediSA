@@ -199,3 +199,31 @@ export async function openSoftcopyPdf(apiPath, { download = false, filename = 'd
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
   }
 }
+
+export async function initiateSslcommerzPayment({ invoiceId = null, appointmentId = null, returnTo = 'invoices' } = {}) {
+  const res = await fetch(`${getDjangoBase()}/payments/sslcommerz/init`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      invoice_id: invoiceId,
+      appointment_id: appointmentId,
+      return_to: returnTo,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok && Boolean(data?.success), status: res.status, data };
+}
+
+export async function initiateStripePayment({ invoiceId = null, appointmentId = null, returnTo = 'invoices' } = {}) {
+  const res = await fetch(`${getDjangoBase()}/payments/stripe/init`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      invoice_id: invoiceId,
+      appointment_id: appointmentId,
+      return_to: returnTo,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok && Boolean(data?.success), status: res.status, data };
+}

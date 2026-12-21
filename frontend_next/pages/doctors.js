@@ -2,9 +2,8 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, getAiBase, getActiveProfile, getAuthHeaders, fmtDate } from '../lib/api';
+import { getUser, getDjangoBase, getAiBase, getActiveProfile, getAuthHeaders, fmtDate, initiateSslcommerzPayment, initiateStripePayment } from '../lib/api';
 
-const PAYMENT_METHODS = ['bKash', 'Nagad', 'Card', 'SSLCommerz'];
 const TIME_WINDOWS = [
   { id: 'Morning (9 AM - 1 PM)', time: '10:00', label: '🌅 Morning (9 AM – 1 PM)' },
   { id: 'Afternoon (2 PM - 5 PM)', time: '15:00', label: '☀️ Afternoon (2 PM – 5 PM)' },
@@ -43,12 +42,20 @@ export default function Doctors() {
   const [bookingDate, setBookingDate] = useState('');
   const [consultationType, setConsultationType] = useState('in_person');
   const [payNow, setPayNow] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('bKash');
+  const [gateway, setGateway] = useState('stripe');
   const [triageReportId, setTriageReportId] = useState('');
   const [bookingNotes, setBookingNotes] = useState('');
   const [bookingStatus, setBookingStatus] = useState({ loading: false, success: false, error: '', receipt: null });
 
   const todayIso = () => new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setSelectedDoctor(null);
+    };
+    if (selectedDoctor) window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedDoctor]);
 
   useEffect(() => {
     const u = getUser();
@@ -237,7 +244,6 @@ export default function Doctors() {
     setBookingDate(isUnclaimed ? `${initialDate}T${TIME_WINDOWS[2].time}` : '');
     setConsultationType('in_person');
     setPayNow(false);
-    setPaymentMethod('bKash');
     setTriageReportId('');
     setBookingNotes('');
     setSlotInfo(null);
@@ -323,13 +329,34 @@ export default function Doctors() {
           appointment_date: bookingDate,
           consultation_type: consultationType,
           preferred_window: isUnclaimed ? preferredWindow.id : '',
-          pay_now: isUnclaimed ? false : payNow,
-          payment_method: paymentMethod,
+          pay_now: false,
           notes: bookingNotes,
         }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (!isUnclaimed && payNow && (data.invoice_id || data.appointment_id)) {
+          const initiator = gateway === 'sslcommerz' ? initiateSslcommerzPayment : initiateStripePayment;
+          const payRes = await initiator({
+            appointmentId: data.appointment_id,
+            invoiceId: data.invoice_id,
+            returnTo: 'appointments',
+          });
+          if (payRes.ok && payRes.data?.gateway_url) {
+            window.location.href = payRes.data.gateway_url;
+            return;
+          }
+          setBookingStatus({
+            loading: false,
+            success: true,
+            error: '',
+            receipt: {
+              ...data,
+              gatewayWarning: payRes.data?.message || 'Appointment booked with a pending invoice, but payment checkout could not start.',
+            },
+          });
+          return;
+        }
         setBookingStatus({ loading: false, success: true, error: '', receipt: data });
       } else {
         setBookingStatus({ loading: false, success: false, error: data.message || 'Booking failed.', receipt: null });
@@ -671,6 +698,11 @@ export default function Doctors() {
                 <div style={{ background: 'var(--cream-dark)', padding: '12px 16px', borderRadius: '8px', textAlign: 'left', fontSize: '13px', marginBottom: '20px' }}>
                   <div><strong>Invoice ID:</strong> <code>{bookingStatus.receipt?.invoice_id}</code></div>
                   <div><strong>Payment Status:</strong> {bookingStatus.receipt?.appointment?.payment_status === 'paid' ? `Paid (${bookingStatus.receipt?.appointment?.payment_method})` : 'Unpaid (Pending confirmation)'}</div>
+                  {bookingStatus.receipt?.gatewayWarning && (
+                    <div style={{ marginTop: '8px', color: '#b45309', fontSize: '12px' }}>
+                      {bookingStatus.receipt.gatewayWarning}
+                    </div>
+                  )}
                 </div>
                 <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
                   <button onClick={() => router.push('/appointments')} className="btn-primary">
@@ -684,7 +716,7 @@ export default function Doctors() {
             ) : (
               <form onSubmit={handleBookSubmit}>
                 <div className="modal-body">
-                  <div style={{ background: 'var(--teal-light)', padding: '12px 16px', borderRadius: '8px', marginBottom: '16px' }}>
+                  <div className="modal-summary-card">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                       <strong>{selectedDoctor.doctor_name} ({selectedDoctor.specialization})</strong>
                       <span className="badge badge-low">৳{Number(selectedDoctor.consultation_fee || 800).toLocaleString()} BDT</span>
@@ -708,10 +740,10 @@ export default function Doctors() {
                         <input
                           type="date"
                           min={todayIso()}
+                          className="form-control"
                           value={selectedDateOnly}
                           onChange={(e) => handleDateChange(e.target.value)}
                           required
-                          style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--border)' }}
                         />
                       </div>
                       <div className="form-group">
@@ -725,8 +757,8 @@ export default function Doctors() {
                                 setPreferredWindow(w);
                                 setBookingDate(`${selectedDateOnly}T${w.time}`);
                               }}
-                              className={preferredWindow.id === w.id ? 'btn-primary' : 'btn-ghost'}
-                              style={{ padding: '8px 12px', fontSize: '13px', textAlign: 'left', border: '1px solid var(--border)' }}
+                              className={`segment-btn${preferredWindow.id === w.id ? ' active' : ''}`}
+                              style={{ textAlign: 'left' }}
                             >
                               {w.label}
                             </button>
@@ -738,7 +770,7 @@ export default function Doctors() {
                     <>
                       <div className="form-group">
                         <label>Consultation Mode</label>
-                        <div style={{ display: 'flex', gap: '10px' }}>
+                        <div className="segment-group">
                           {[
                             { val: 'in_person', label: '🏥 In-Person Chamber' },
                             { val: 'telemedicine', label: '💻 Telemedicine' },
@@ -747,8 +779,7 @@ export default function Doctors() {
                               key={opt.val}
                               type="button"
                               onClick={() => setConsultationType(opt.val)}
-                              className={consultationType === opt.val ? 'btn-primary' : 'btn-ghost'}
-                              style={{ flex: 1, padding: '8px 12px', fontSize: '13px', border: '1px solid var(--border)' }}
+                              className={`segment-btn${consultationType === opt.val ? ' active' : ''}`}
                             >
                               {opt.label}
                             </button>
@@ -764,19 +795,19 @@ export default function Doctors() {
                               id="slot_date_picker"
                               type="date"
                               min={todayIso()}
+                              className="form-control"
                               value={selectedDateOnly}
                               onChange={(e) => handleDateChange(e.target.value)}
-                              style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--border)', marginBottom: '8px' }}
+                              style={{ marginBottom: '8px' }}
                             />
                             {Array.isArray(slotInfo.next_available_dates) && slotInfo.next_available_dates.length > 0 && (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                              <div className="segment-group--wrap">
                                 {slotInfo.next_available_dates.map((dItem) => (
                                   <button
                                     key={dItem.date}
                                     type="button"
                                     onClick={() => handleDateChange(dItem.date)}
-                                    className={selectedDateOnly === dItem.date ? 'btn-primary' : 'btn-ghost'}
-                                    style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid var(--border)' }}
+                                    className={`segment-btn segment-btn--sm${selectedDateOnly === dItem.date ? ' active' : ''}`}
                                   >
                                     {dItem.label} ({dItem.open_slots})
                                   </button>
@@ -790,7 +821,7 @@ export default function Doctors() {
                             {slotsLoading ? (
                               <p className="text-muted" style={{ fontSize: '13px' }}>Checking live chamber availability...</p>
                             ) : slotInfo.slots && slotInfo.slots.length > 0 ? (
-                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                              <div className="segment-group--slots">
                                 {slotInfo.slots.map((s) => {
                                   const isSelected = bookingDate === s.datetime;
                                   return (
@@ -799,14 +830,9 @@ export default function Doctors() {
                                       type="button"
                                       disabled={!s.available}
                                       onClick={() => setBookingDate(s.datetime)}
-                                      className={isSelected ? 'btn-primary' : 'btn-ghost'}
+                                      className={`segment-btn segment-btn--sm${isSelected ? ' active' : ''}`}
                                       style={{
-                                        padding: '8px 6px',
-                                        fontSize: '12px',
-                                        border: isSelected ? '1px solid var(--teal)' : '1px solid var(--border)',
-                                        opacity: s.available ? 1 : 0.45,
                                         textDecoration: s.reason === 'booked' ? 'line-through' : 'none',
-                                        cursor: s.available ? 'pointer' : 'not-allowed',
                                       }}
                                     >
                                       {s.label}
@@ -828,47 +854,55 @@ export default function Doctors() {
                           <input
                             type="datetime-local"
                             id="appt_date"
+                            className="form-control"
                             value={bookingDate}
                             onChange={(e) => setBookingDate(e.target.value)}
                             required
-                            style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border)' }}
                           />
                         </div>
                       )}
 
                       <div className="form-group">
                         <label>Consultation Fee Payment</label>
-                        <div style={{ display: 'flex', gap: '10px', marginBottom: payNow ? '10px' : '0' }}>
+                        <div className="segment-group" style={{ marginBottom: payNow ? '10px' : '0' }}>
                           <button
                             type="button"
                             onClick={() => setPayNow(false)}
-                            className={!payNow ? 'btn-primary' : 'btn-ghost'}
-                            style={{ flex: 1, padding: '8px', fontSize: '12px', border: '1px solid var(--border)' }}
+                            className={`segment-btn segment-btn--sm${!payNow ? ' active' : ''}`}
                           >
                             Pay Later (Invoice)
                           </button>
                           <button
                             type="button"
                             onClick={() => setPayNow(true)}
-                            className={payNow ? 'btn-primary' : 'btn-ghost'}
-                            style={{ flex: 1, padding: '8px', fontSize: '12px', border: '1px solid var(--border)' }}
+                            className={`segment-btn segment-btn--sm${payNow ? ' active' : ''}`}
                           >
                             Pay Now · ৳{Number(selectedDoctor.consultation_fee || 800).toLocaleString()}
                           </button>
                         </div>
                         {payNow && (
-                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                            {PAYMENT_METHODS.map((pm) => (
+                          <div>
+                            <div className="segment-group">
                               <button
-                                key={pm}
                                 type="button"
-                                onClick={() => setPaymentMethod(pm)}
-                                className={paymentMethod === pm ? 'btn-primary' : 'btn-ghost'}
-                                style={{ padding: '6px 12px', fontSize: '12px', border: '1px solid var(--border)' }}
+                                onClick={() => setGateway('stripe')}
+                                className={`segment-btn segment-btn--sm${gateway === 'stripe' ? ' active' : ''}`}
                               >
-                                {pm}
+                                Stripe (Test Mode)
                               </button>
-                            ))}
+                              <button
+                                type="button"
+                                onClick={() => setGateway('sslcommerz')}
+                                className={`segment-btn segment-btn--sm${gateway === 'sslcommerz' ? ' active' : ''}`}
+                              >
+                                SSLCommerz (Sandbox)
+                              </button>
+                            </div>
+                            <div className="gateway-hint">
+                              {gateway === 'stripe'
+                                ? 'Redirects to Stripe Test Checkout (use test card 4242 4242 4242 4242).'
+                                : 'Redirects to SSLCommerz Sandbox (supports test bKash, Nagad, Rocket & Card).'}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -899,10 +933,10 @@ export default function Doctors() {
                     <textarea
                       id="notes"
                       rows={3}
+                      className="form-control"
                       value={bookingNotes}
                       onChange={(e) => setBookingNotes(e.target.value)}
                       placeholder="Briefly describe your symptoms or reason for visit..."
-                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border)', font: 'inherit' }}
                     />
                   </div>
                 </div>
