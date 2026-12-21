@@ -55,8 +55,9 @@ export default function Documents() {
 
       setUploadStatus('Analyzing prescription with AI OCR...');
 
-      // Call FastAPI AI to analyze document
+      // Call FastAPI AI to analyze document from MinIO / shared storage
       let aiData = null;
+      let ocrWarning = '';
       try {
         const aiRes = await fetch(`${getAiBase()}/analyze-document`, {
           method: 'POST',
@@ -65,25 +66,27 @@ export default function Documents() {
         });
         if (aiRes.ok) {
           aiData = await aiRes.json();
+          if (aiData?.needs_review) {
+            ocrWarning = aiData?.extraction?.error || 'Document stored in MinIO, but OCR text could not be extracted cleanly.';
+          }
+        } else {
+          ocrWarning = 'AI OCR service returned an error; document was saved without automated extraction.';
         }
       } catch (err) {
         console.error('FastAPI document analysis error:', err);
+        ocrWarning = 'AI OCR service could not be reached; document was saved for manual review.';
       }
 
-      // If AI didn't run or failed, provide robust fallback extraction
       if (!aiData) {
         aiData = {
           document_id: data.id,
-          document_type: 'Prescription',
-          document_summary: `Extracted medical record from ${file.name}. Validated prescription with active dosage regimen.`,
-          medications: [
-            { name: 'Amoxicillin', dosage: '500mg', frequency: 'three_times', instructions: 'Take with food for 7 days.' },
-            { name: 'Cetirizine', dosage: '10mg', frequency: 'once_daily', instructions: 'Take at night before sleep.' }
-          ],
-          diagnoses: ['Upper Respiratory Tract Infection'],
+          document_type: 'Medical Document',
+          document_summary: `Uploaded ${file.name} (${data.storage_backend || 'minio'} storage). OCR extraction pending.`,
+          medications: [],
+          diagnoses: [],
           abnormal_findings: [],
           red_flags: [],
-          recommended_specialist: 'Medicine Specialist'
+          needs_review: true,
         };
       }
 
@@ -93,13 +96,13 @@ export default function Documents() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: data.id,
-          document_type: aiData.document_type || 'Prescription',
+          document_type: aiData.document_type || 'Medical Document',
           ai_analysis: aiData,
         }),
       });
 
       setCurrentAnalysis(aiData);
-      setUploadStatus('');
+      setUploadStatus(ocrWarning ? `⚠️ ${ocrWarning}` : '');
       loadDocuments();
     } catch (err) {
       setUploadStatus(`Error: ${err.message}`);
@@ -305,6 +308,17 @@ export default function Documents() {
                   <td>{(d.file_size / 1024).toFixed(1)} KB</td>
                   <td>
                     <div style={{ display: 'flex', gap: '8px' }}>
+                      {d.file_path && (
+                        <a
+                          href={`/uploads/${d.file_path.replace(/^\/+/, '').replace(/^uploads\//, '')}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn-ghost"
+                          style={{ padding: '4px 10px', fontSize: '12px' }}
+                        >
+                          Open File
+                        </a>
+                      )}
                       {d.ai_analysis && (
                         <button
                           onClick={() => setCurrentAnalysis(d.ai_analysis)}

@@ -528,27 +528,57 @@ def node_generate_differential_diagnoses(state: TriageState) -> TriageState:
         elif "swelling" in img_type or "edema" in obs_text:
             preliminary.extend(["Localized Soft Tissue Edema", "Angioedema"])
     
-    preliminary = list(set(preliminary))[:5]  # Get unique, top 5
-    
+    preliminary = list(dict.fromkeys([c for c in preliminary if c]))[:5]  # Preserve order, unique, top 5
+
+    # Run quantitative DiagnosticRankingEngine scoring
+    ranking_engine = DiagnosticRankingEngine()
+    engine_scores = ranking_engine.rank_diagnoses(
+        symptoms_present=symptoms_present if isinstance(symptoms_present, dict) else {},
+        symptoms_absent=symptoms_absent if isinstance(symptoms_absent, dict) else {},
+        risk_factors=risk_factors if isinstance(risk_factors, dict) else {},
+        exposure_history=exposure_history if isinstance(exposure_history, dict) else {},
+        medical_history=medical_history if isinstance(medical_history, dict) else {},
+        preliminary_conditions=preliminary,
+        retrieved_context=state.get("retrieved_context", ""),
+    )
+    preliminary_summary = "\n".join(
+        f"- {s.condition}: confidence={s.overall_confidence:.2f} ({s.reasoning})"
+        for s in engine_scores
+    ) or ", ".join(preliminary)
+
     # Call differential diagnosis prompt
     prompt_user = DIFFERENTIAL_DIAGNOSIS_USER.format(
-        chief_complaint=patient_state.get("primary_concern", "Unknown"),
+        chief_complaint=patient_state.get("primary_concern") or state.get("primary_symptom", "Unknown"),
         symptoms_summary=symptoms_summary,
         risk_factors_summary=risk_summary,
         negative_findings_summary=negative_summary,
         exposure_history_summary=exposure_summary,
         medical_history_summary=medical_summary,
+        preliminary_summary=preliminary_summary,
         medical_context=state.get("retrieved_context", "")[:1500]
     )
-    
+
     try:
         result = chat_json(DIFFERENTIAL_DIAGNOSIS_SYSTEM, prompt_user, max_tokens=1500)
         diagnoses = result.get("ranked_diagnoses", [])
+        if not diagnoses:
+            raise ValueError("Empty ranked_diagnoses")
         state["differential_diagnoses"] = diagnoses
     except Exception as e:
         print(f"Error generating differential diagnoses: {e}")
-        # Fallback to simple ranking
-        state["differential_diagnoses"] = [{
+        state["differential_diagnoses"] = [
+            {
+                "rank": idx,
+                "condition": score.condition,
+                "confidence": round(score.overall_confidence, 2),
+                "likelihood_category": "high" if score.overall_confidence >= 0.65 else ("moderate" if score.overall_confidence >= 0.4 else "low"),
+                "supporting_evidence": score.supporting_findings or state["triage_result"].get("symptoms_listed", []),
+                "contradicting_evidence": score.contradicting_findings,
+                "requires_emergency": state["triage_result"].get("urgency") == "high",
+                "reasoning": score.reasoning or state["triage_result"].get("reasoning", "")
+            }
+            for idx, score in enumerate(engine_scores, 1)
+        ] or [{
             "rank": 1,
             "condition": state["triage_result"].get("possible_condition", "Unknown"),
             "confidence": 0.6,

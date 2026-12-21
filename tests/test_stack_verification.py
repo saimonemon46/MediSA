@@ -15,7 +15,7 @@ os.environ["TORCH_CLOCK_IGNORE_MONOTONIC_ERROR"] = "1"
 import json
 from datetime import datetime
 
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, os.path.join(ROOT_DIR, 'backend_django'))
 

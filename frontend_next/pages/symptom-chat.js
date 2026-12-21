@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import Layout from '../components/Layout';
-import { getUser, getDjangoBase, getAiBase } from '../lib/api';
+import { getUser, getDjangoBase, getAiBase, getActiveProfile } from '../lib/api';
 
 const QUICK_ANSWERS = [
   'No',
@@ -287,12 +287,14 @@ export default function SymptomChat() {
       setStage('done');
 
       // Persist to Django
+      const activePid = getActiveProfile();
       try {
         await fetch(`${getDjangoBase()}/reports`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             user_id: u?.id || 1,
+            family_member_id: activePid !== 'self' ? parseInt(activePid, 10) : null,
             session_id: sessId || sessionId,
             possible_condition: finalReport.possible_condition || 'Clinical Review Recommended',
             urgency: finalReport.urgency || 'medium',
@@ -301,6 +303,8 @@ export default function SymptomChat() {
             guidance: finalReport.guidance || '',
             explanation: finalReport.explanation || '',
             symptoms_listed: finalReport.symptoms_listed || [chiefComplaint],
+            differential_diagnoses: finalReport.differential_diagnoses || [],
+            urgency_assessment: finalReport.urgency_assessment || {},
             image_analysis: activeImageAnalysis,
             image_path: activeImageAnalysis?.image_path || (savedImagePreview && !savedImagePreview.startsWith('blob:') ? savedImagePreview : null),
           }),
@@ -813,7 +817,7 @@ export default function SymptomChat() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              disabled={isTyping}
+              disabled={analyzingImage || isTyping}
               placeholder={stage === 'initial' ? "Describe your symptoms (e.g., severe headache and fever for 2 days)..." : "Answer the question or add more details..."}
               style={{ flex: 1, padding: '12px 16px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '15px' }}
             />
@@ -943,6 +947,35 @@ export default function SymptomChat() {
               <div className="report-section" style={{ marginBottom: '16px' }}>
                 <h4 style={{ fontSize: '14px', marginBottom: '6px' }}>Diagnostic Explanation</h4>
                 <p style={{ fontSize: '14px', color: 'var(--ink-muted)' }}>{report.explanation}</p>
+              </div>
+            )}
+
+            {Array.isArray(report.differential_diagnoses) && report.differential_diagnoses.length > 0 && (
+              <div className="report-section" style={{ marginBottom: '16px' }}>
+                <h4 style={{ fontSize: '14px', marginBottom: '8px' }}>Ranked Differential Diagnoses</h4>
+                {report.differential_diagnoses.map((dx, i) => (
+                  <div key={i} className="diff-dx-row">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
+                      <strong>#{dx.rank || i + 1} {dx.condition}</strong>
+                      <span className="badge badge-low">
+                        {typeof dx.confidence === 'number' ? `${Math.round(dx.confidence * 100)}%` : dx.likelihood_category}
+                      </span>
+                    </div>
+                    {dx.reasoning && (
+                      <div style={{ fontSize: '12px', color: 'var(--ink-muted)', marginTop: '4px' }}>{dx.reasoning}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {report.urgency_assessment?.immediate_actions && (
+              <div className="report-section" style={{ marginBottom: '16px' }}>
+                <h4 style={{ fontSize: '14px', marginBottom: '6px' }}>Urgency Triage Timeline ({report.urgency_assessment.urgency_level || 'ROUTINE'})</h4>
+                <p style={{ fontSize: '13px', color: 'var(--ink-muted)' }}>
+                  {report.urgency_assessment.immediate_actions}
+                  {report.urgency_assessment.follow_up_timeline ? ` • Follow-up: ${report.urgency_assessment.follow_up_timeline}` : ''}
+                </p>
               </div>
             )}
 

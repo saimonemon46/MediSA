@@ -145,3 +145,15 @@ class EnhancedTriageReport(BaseModel):
 
 class EvaluationRunRequest(BaseModel):
     k: int = Field(default=5, ge=1, le=25)
+
+
+class ClinicalCopilotRequest(BaseModel):
+    patient_name: Optional[str] = "Patient"
+    age: Optional[int] = 35
+    gender: Optional[str] = "Unknown"
+    symptoms: Optional[str] = ""
+    triage_condition: Optional[str] = ""
+    allergies: Optional[str] = ""
+    chronic_conditions: Optional[str] = ""
+    vital_signs: Optional[Dict[str, Any]] = None
+    medications: Optional[List[Dict[str, Any]]] = None

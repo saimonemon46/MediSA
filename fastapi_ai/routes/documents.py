@@ -2,6 +2,7 @@
 import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -9,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from models.schemas import DocumentAnalysisRequest
 from models.llm_client import chat_json
 from prompts.templates import DOCUMENT_ANALYSIS_SYSTEM, DOCUMENT_ANALYSIS_USER
+from storage import download_bytes
 
 router = APIRouter(tags=["Documents"])
 
@@ -309,12 +311,33 @@ def _normalise_analysis(result: dict, document_id: int, raw_text: str, method: s
 
 @router.post("/analyze-document")
 async def analyze_document(req: DocumentAnalysisRequest):
-    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    full_path = _resolve_upload_path(base_dir, req.file_path)
-    if not full_path:
+    if not (req.file_path or "").strip():
         raise HTTPException(status_code=400, detail="Invalid document path")
 
-    raw_text, method, extraction_error = extract_text_from_file(full_path)
+    downloaded = download_bytes(req.file_path)
+    raw_text = ""
+    method = "missing"
+    extraction_error = "File was not found in MinIO or local storage."
+
+    if downloaded is not None:
+        content, _ = downloaded
+        ext = os.path.splitext(req.file_path)[1].lower() or ".pdf"
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+                tmp.write(content)
+                tmp_path = tmp.name
+            raw_text, method, extraction_error = extract_text_from_file(tmp_path)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
+    else:
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        full_path = _resolve_upload_path(base_dir, req.file_path)
+        raw_text, method, extraction_error = extract_text_from_file(full_path)
 
     if not raw_text:
         return _normalise_analysis(

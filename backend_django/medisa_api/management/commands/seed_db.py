@@ -133,16 +133,15 @@ class Command(BaseCommand):
 
         # 6. Appointments
         doc2 = Doctor.objects.get(id=2)
-        Appointment.objects.get_or_create(
-            user=user1,
-            doctor=doc2,
-            defaults={
-                'appointment_date': now + timedelta(days=2),
-                'notes': 'Follow-up consultation for persistent viral fever and lab review.',
-                'status': 'confirmed',
-                'created_at': now
-            }
-        )
+        if not Appointment.objects.filter(user=user1, doctor=doc2).exists():
+            Appointment.objects.create(
+                user=user1,
+                doctor=doc2,
+                appointment_date=now + timedelta(days=2),
+                notes='Follow-up consultation for persistent viral fever and lab review.',
+                status='confirmed',
+                created_at=now
+            )
 
         # 7. Medication Schedule
         MedicationSchedule.objects.get_or_create(
