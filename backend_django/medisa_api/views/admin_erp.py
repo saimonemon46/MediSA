@@ -19,7 +19,7 @@ from ..models import (
     User, HealthProfile, Doctor, DoctorAvailability, SymptomSession,
     TriageReport, Appointment, MedicalDocument, MedicationSchedule,
     Notification, PatientVital, Prescription, HospitalDepartment,
-    Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
+    BedAdmission, Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
 from ..appointment_service import (
@@ -34,6 +34,7 @@ from ..appointment_service import (
     serialize_appointment,
     serialize_schedule,
 )
+from .clinical import _generate_bed_number, _serialize_bed_admission
 from .doctor import apply_doctor_schedules
 from .helpers import (
     issue_auth_token,
@@ -435,6 +436,7 @@ def admin_hospital_erp_view(request):
         live_queue = [
             {
                 'id': r.id,
+                'patient_id': r.user_id,
                 'ticket': f"T-{r.id + 100}",
                 'patient_name': f"{r.user.first_name} {r.user.last_name}",
                 'urgency': r.urgency,
@@ -446,10 +448,15 @@ def admin_hospital_erp_view(request):
             for r in recent_urgents
         ]
 
+        admissions_qs = BedAdmission.objects.select_related(
+            'patient', 'department', 'attending_doctor'
+        ).order_by('-created_at')[:30]
+
         return JsonResponse({
             'success': True,
             'departments': departments_data,
-            'live_queue': live_queue
+            'live_queue': live_queue,
+            'bed_admissions': [_serialize_bed_admission(a) for a in admissions_qs],
         })
 
     if request.method == 'POST':
@@ -476,6 +483,38 @@ def admin_hospital_erp_view(request):
             dept.emergency_intake_count += 1
             dept.save()
 
+            patient_id = data.get('patient_id')
+            created_admission = None
+            if patient_id:
+                try:
+                    patient_obj = User.objects.filter(id=int(patient_id)).first()
+                except (TypeError, ValueError):
+                    patient_obj = None
+                if patient_obj and not BedAdmission.objects.filter(
+                    patient=patient_obj,
+                    status__in=['requested', 'admitted', 'discharge_requested'],
+                ).exists():
+                    bed_num = _generate_bed_number(dept)
+                    created_admission = BedAdmission.objects.create(
+                        admission_code=f"BED-{timezone.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}",
+                        patient=patient_obj,
+                        department=dept,
+                        attending_doctor=dept.head_doctor,
+                        requested_by_role='admin',
+                        bed_number=bed_num,
+                        urgency='urgent',
+                        status='admitted',
+                        reason=data.get('condition') or f"ER Triage {ticket}",
+                        admitted_at=timezone.now(),
+                    )
+                    Notification.objects.create(
+                        user=patient_obj,
+                        title='Emergency Ward Bed Assigned',
+                        message=f"You have been assigned Bed {bed_num} in {dept.name} (Ticket {ticket or 'ER'}).",
+                        type='system',
+                        link='/hospital-beds',
+                    )
+
             AuditLog.objects.create(
                 action='WARD_ASSIGNMENT',
                 actor='Hospital Admin',
@@ -487,6 +526,7 @@ def admin_hospital_erp_view(request):
                 'department_id': dept.id,
                 'occupied_beds': dept.occupied_beds,
                 'total_beds': dept.total_beds,
+                'admission': _serialize_bed_admission(created_admission) if created_admission else None,
             })
 
         if not dept_id or occupied is None:

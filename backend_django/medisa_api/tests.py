@@ -5,9 +5,10 @@ from unittest.mock import patch
 
 from django.test import RequestFactory, TestCase
 
-from .models import ClinicalReport, Doctor, Prescription, User
+from .models import BedAdmission, ClinicalReport, Doctor, HospitalDepartment, Prescription, User
 from .views import (
     admin_overview_view,
+    bed_admissions_view,
     clinical_report_softcopy_view,
     dashboard_view,
     doctor_dashboard_view,
@@ -16,6 +17,7 @@ from .views import (
     doctor_prescriptions_view,
     doctor_reports_view,
     hash_password,
+    hospital_beds_view,
     issue_auth_token,
     patient_clinical_reports_view,
     patient_prescriptions_view,
@@ -378,3 +380,145 @@ class ClinicalReportAndIsolationTests(TestCase):
                 rep_a_id,
             )
             self.assertEqual(forbid_other.status_code, 403)
+
+    @patch.dict(os.environ, {'ENFORCE_API_AUTH': 'true'})
+    def test_bed_admission_three_role_lifecycle(self):
+        admin_user = User.objects.create(
+            first_name='Admin',
+            last_name='Desk',
+            email='admin.beds@medisa.com',
+            password_hash=hash_password('AdminPass!99'),
+            role='admin',
+        )
+        dept = HospitalDepartment.objects.create(
+            name='Cardiology & Coronary Care',
+            hospital_name='MediSA Central',
+            head_doctor=self.doctor_a,
+            total_beds=10,
+            occupied_beds=4,
+        )
+        tok_pat = issue_auth_token(self.patient)
+        tok_other = issue_auth_token(self.other_patient)
+        tok_doc = issue_auth_token(self.doc_user_a)
+        tok_admin = issue_auth_token(admin_user)
+
+        # 1. Patient reads live bed availability and submits bed request
+        beds_res = hospital_beds_view(
+            self.factory.get('/api/erp/beds', HTTP_AUTHORIZATION=f'Bearer {tok_pat}')
+        )
+        self.assertEqual(beds_res.status_code, 200)
+        beds_data = json.loads(beds_res.content)
+        self.assertEqual(beds_data['summary']['available_beds'], 6)
+
+        create_res = bed_admissions_view(
+            self.factory.post(
+                '/api/erp/bed-admissions',
+                data=json.dumps({
+                    'department_id': dept.id,
+                    'patient_id': self.patient.id,
+                    'urgency': 'urgent',
+                    'reason': 'Chest tightness needing telemetry',
+                }),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_pat}',
+            )
+        )
+        self.assertEqual(create_res.status_code, 201)
+        adm = json.loads(create_res.content)['admission']
+        adm_id = adm['id']
+        self.assertEqual(adm['status'], 'requested')
+
+        # 2. Duplicate active request by same patient -> 409
+        dup_res = bed_admissions_view(
+            self.factory.post(
+                '/api/erp/bed-admissions',
+                data=json.dumps({
+                    'department_id': dept.id,
+                    'patient_id': self.patient.id,
+                    'reason': 'Second request',
+                }),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_pat}',
+            )
+        )
+        self.assertEqual(dup_res.status_code, 409)
+
+        # 3. Patient cannot self-admit; another patient cannot view or cancel
+        self_admit_res = bed_admissions_view(
+            self.factory.patch(
+                '/api/erp/bed-admissions',
+                data=json.dumps({'id': adm_id, 'action': 'admit'}),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_pat}',
+            )
+        )
+        self.assertEqual(self_admit_res.status_code, 403)
+
+        other_get_res = bed_admissions_view(
+            self.factory.get(
+                f'/api/erp/bed-admissions?patient_id={self.patient.id}',
+                HTTP_AUTHORIZATION=f'Bearer {tok_other}',
+            )
+        )
+        self.assertEqual(other_get_res.status_code, 403)
+
+        other_cancel_res = bed_admissions_view(
+            self.factory.patch(
+                '/api/erp/bed-admissions',
+                data=json.dumps({'id': adm_id, 'action': 'cancel'}),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_other}',
+            )
+        )
+        self.assertEqual(other_cancel_res.status_code, 403)
+
+        # 4. Admin approves & admits -> occupied_beds increments by 1
+        admit_res = bed_admissions_view(
+            self.factory.patch(
+                '/api/erp/bed-admissions',
+                data=json.dumps({'id': adm_id, 'action': 'admit', 'bed_number': 'CARD-05'}),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_admin}',
+            )
+        )
+        self.assertEqual(admit_res.status_code, 200)
+        adm = json.loads(admit_res.content)['admission']
+        self.assertEqual(adm['status'], 'admitted')
+        self.assertEqual(adm['bed_number'], 'CARD-05')
+        dept.refresh_from_db()
+        self.assertEqual(dept.occupied_beds, 5)
+
+        # 5. Doctor requests discharge with clinical notes
+        doc_clr_res = bed_admissions_view(
+            self.factory.patch(
+                '/api/erp/bed-admissions',
+                data=json.dumps({
+                    'id': adm_id,
+                    'action': 'request_discharge',
+                    'clinical_notes': 'Stable for 24h, cleared for home discharge.',
+                }),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_doc}',
+            )
+        )
+        self.assertEqual(doc_clr_res.status_code, 200)
+        adm = json.loads(doc_clr_res.content)['admission']
+        self.assertEqual(adm['status'], 'discharge_requested')
+        self.assertIn('Stable for 24h', adm['clinical_notes'])
+
+        # 6. Admin finalizes discharge -> occupied_beds decrements back to 4
+        disch_res = bed_admissions_view(
+            self.factory.patch(
+                '/api/erp/bed-admissions',
+                data=json.dumps({'id': adm_id, 'action': 'discharge'}),
+                content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {tok_admin}',
+            )
+        )
+        self.assertEqual(disch_res.status_code, 200)
+        adm = json.loads(disch_res.content)['admission']
+        self.assertEqual(adm['status'], 'discharged')
+        self.assertIsNotNone(adm['discharged_at'])
+        dept.refresh_from_db()
+        self.assertEqual(dept.occupied_beds, 4)
+        self.assertEqual(BedAdmission.objects.filter(id=adm_id, status='discharged').count(), 1)

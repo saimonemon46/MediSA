@@ -349,6 +349,43 @@ class HospitalDepartment(models.Model):
         return f"{self.name} ({self.hospital_name}) - {self.occupied_beds}/{self.total_beds} beds"
 
 
+class BedAdmission(models.Model):
+    URGENCY_CHOICES = (
+        ('routine', 'Routine'),
+        ('urgent', 'Urgent'),
+        ('emergency', 'Emergency'),
+    )
+    STATUS_CHOICES = (
+        ('requested', 'Requested'),
+        ('admitted', 'Admitted'),
+        ('discharge_requested', 'Discharge Requested'),
+        ('discharged', 'Discharged'),
+        ('cancelled', 'Cancelled'),
+    )
+    admission_code = models.CharField(max_length=40, unique=True, db_index=True)
+    patient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='bed_admissions')
+    department = models.ForeignKey(HospitalDepartment, on_delete=models.CASCADE, related_name='bed_admissions')
+    attending_doctor = models.ForeignKey(Doctor, on_delete=models.SET_NULL, null=True, blank=True, related_name='bed_admissions')
+    requested_by_role = models.CharField(max_length=20, default='patient')
+    bed_number = models.CharField(max_length=40, blank=True, null=True)
+    urgency = models.CharField(max_length=20, choices=URGENCY_CHOICES, default='routine')
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='requested')
+    reason = models.TextField(blank=True, null=True)
+    clinical_notes = models.TextField(blank=True, null=True)
+    admin_notes = models.TextField(blank=True, null=True)
+    admitted_at = models.DateTimeField(blank=True, null=True)
+    discharged_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'bed_admissions'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"BedAdmission {self.admission_code} - {self.patient.email} ({self.status})"
+
+
 class Invoice(models.Model):
     STATUS_CHOICES = (
         ('paid', 'Paid'),

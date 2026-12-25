@@ -144,6 +144,9 @@ export default function Layout({ children, activePage = 'dashboard' }) {
               <Link href="/doctor/opd-queue" className={activePage === 'doctor-opd-queue' ? 'active' : ''}>
                 <span className="nav-icon">🎟️</span> {t('nav_opd_queue', lang)}
               </Link>
+              <Link href="/doctor/beds" className={activePage === 'doctor-beds' ? 'active' : ''}>
+                <span className="nav-icon">🛏️</span> {t('nav_doctor_beds', lang)}
+              </Link>
               <Link href="/doctor/patients" className={activePage === 'doctor-patients' ? 'active' : ''}>
                 <span className="nav-icon">⬡</span> {t('nav_patient_emr', lang)}
               </Link>
@@ -169,6 +172,9 @@ export default function Layout({ children, activePage = 'dashboard' }) {
               </Link>
               <Link href="/appointments" className={activePage === 'appointments' ? 'active' : ''}>
                 <span className="nav-icon">▷</span> {t('nav_appointments', lang)}
+              </Link>
+              <Link href="/hospital-beds" className={activePage === 'hospital-beds' ? 'active' : ''}>
+                <span className="nav-icon">🛏️</span> {t('nav_hospital_beds', lang)}
               </Link>
 
               <div className="nav-section-title">HEALTH RECORDS</div>

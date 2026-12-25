@@ -9,6 +9,7 @@ import base64
 import bcrypt
 from datetime import datetime
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from django.db.models import Count, Sum, Q
 from django.http import JsonResponse, HttpResponse
@@ -18,7 +19,7 @@ from ..models import (
     User, HealthProfile, Doctor, SymptomSession,
     TriageReport, Appointment, MedicalDocument, MedicationSchedule,
     Notification, PatientVital, Prescription, HospitalDepartment,
-    Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
+    BedAdmission, Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from .. import storage
 from ..appointment_service import pay_appointment_fee
@@ -763,6 +764,501 @@ def queue_token_view(request):
             estimated_wait_mins=(waiting_ahead + 1) * 10
         )
         return JsonResponse({'success': True, 'token_id': token.id, 'token_number': tok_num, 'doctor_name': doctor.doctor_name if doctor else ''})
+
+    return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+
+def _serialize_bed_admission(adm):
+    return {
+        'id': adm.id,
+        'admission_code': adm.admission_code,
+        'patient_id': adm.patient_id,
+        'patient_name': f"{adm.patient.first_name} {adm.patient.last_name}".strip() or adm.patient.email,
+        'patient_email': adm.patient.email,
+        'department_id': adm.department_id,
+        'department_name': adm.department.name,
+        'hospital_name': adm.department.hospital_name,
+        'attending_doctor_id': adm.attending_doctor_id,
+        'attending_doctor_name': adm.attending_doctor.doctor_name if adm.attending_doctor else 'Unassigned',
+        'requested_by_role': adm.requested_by_role,
+        'bed_number': adm.bed_number or '',
+        'urgency': adm.urgency,
+        'status': adm.status,
+        'reason': adm.reason or '',
+        'clinical_notes': adm.clinical_notes or '',
+        'admin_notes': adm.admin_notes or '',
+        'admitted_at': adm.admitted_at.isoformat() if adm.admitted_at else None,
+        'discharged_at': adm.discharged_at.isoformat() if adm.discharged_at else None,
+        'created_at': adm.created_at.isoformat(),
+        'updated_at': adm.updated_at.isoformat(),
+    }
+
+
+def _notify_admins(title, message, link='/admin/hospital-erp'):
+    for admin_user in User.objects.filter(role='admin'):
+        Notification.objects.create(
+            user=admin_user,
+            title=title,
+            message=message,
+            type='system',
+            link=link,
+        )
+
+
+def _generate_bed_number(dept):
+    prefix = ''.join(c for c in (dept.name or 'WARD').upper() if c.isalnum())[:4] or 'WARD'
+    return f"{prefix}-B{dept.occupied_beds:02d}"
+
+
+@csrf_exempt
+def hospital_beds_view(request):
+    """Read-only hospital bed capacity endpoint shared across Patient, Doctor, and Admin roles."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
+    auth_err = require_auth_if_enabled(request)
+    if auth_err:
+        return auth_err
+
+    depts = list(HospitalDepartment.objects.all().select_related('head_doctor'))
+    departments = []
+    total_beds = 0
+    occupied_beds = 0
+    for d in depts:
+        avail = max(0, d.total_beds - d.occupied_beds)
+        occ_pct = round((d.occupied_beds / d.total_beds) * 100, 1) if d.total_beds else 0.0
+        if avail == 0:
+            status_label = 'Full'
+        elif occ_pct >= 80:
+            status_label = 'Limited'
+        else:
+            status_label = 'Available'
+        total_beds += d.total_beds
+        occupied_beds += d.occupied_beds
+        departments.append({
+            'id': d.id,
+            'name': d.name,
+            'hospital_name': d.hospital_name,
+            'head_doctor': d.head_doctor.doctor_name if d.head_doctor else 'Unassigned',
+            'head_doctor_id': d.head_doctor_id,
+            'total_beds': d.total_beds,
+            'occupied_beds': d.occupied_beds,
+            'available_beds': avail,
+            'occupancy_percentage': occ_pct,
+            'status_label': status_label,
+        })
+
+    available_beds = max(0, total_beds - occupied_beds)
+    occupancy_rate = round((occupied_beds / total_beds) * 100, 1) if total_beds else 0.0
+
+    return JsonResponse({
+        'success': True,
+        'departments': departments,
+        'summary': {
+            'total_beds': total_beds,
+            'occupied_beds': occupied_beds,
+            'available_beds': available_beds,
+            'occupancy_rate': occupancy_rate,
+        },
+    })
+
+
+@csrf_exempt
+def bed_admissions_view(request):
+    """Manage hospital bed requests, admissions, clinical notes, and discharges across roles."""
+    if request.method == 'OPTIONS':
+        return HttpResponse(status=200)
+
+    if request.method == 'GET':
+        claims = verify_auth_token(request)
+        patient_id = request.GET.get('patient_id') or request.GET.get('user_id')
+        doctor_id = request.GET.get('doctor_id')
+        department_id = request.GET.get('department_id')
+        status_filter = (request.GET.get('status') or '').strip()
+
+        if claims and claims.get('role') == 'patient':
+            target_owner = patient_id or claims.get('user_id')
+            auth_err = require_auth_if_enabled(request, owner_user_id=target_owner)
+            if auth_err:
+                return auth_err
+            patient_id = str(claims.get('user_id'))
+        elif patient_id:
+            auth_err = require_auth_if_enabled(request, owner_user_id=patient_id)
+            if auth_err:
+                return auth_err
+        else:
+            auth_err = require_auth_if_enabled(request, allowed_roles=['doctor', 'admin'])
+            if auth_err:
+                return auth_err
+
+        qs = BedAdmission.objects.select_related('patient', 'department', 'attending_doctor').order_by('-created_at')
+        if patient_id:
+            try:
+                qs = qs.filter(patient_id=int(patient_id))
+            except (TypeError, ValueError):
+                return JsonResponse({'success': False, 'message': 'Invalid patient_id'}, status=400)
+        if doctor_id:
+            try:
+                did = int(doctor_id)
+                qs = qs.filter(Q(attending_doctor_id=did) | Q(attending_doctor__user_id=did))
+            except (TypeError, ValueError):
+                return JsonResponse({'success': False, 'message': 'Invalid doctor_id'}, status=400)
+        if department_id:
+            try:
+                qs = qs.filter(department_id=int(department_id))
+            except (TypeError, ValueError):
+                return JsonResponse({'success': False, 'message': 'Invalid department_id'}, status=400)
+        if status_filter and status_filter != 'all':
+            qs = qs.filter(status=status_filter)
+
+        return JsonResponse({
+            'success': True,
+            'admissions': [_serialize_bed_admission(a) for a in qs],
+        })
+
+    if request.method == 'POST':
+        data = get_request_data(request)
+        claims = verify_auth_token(request)
+        actor_role = claims.get('role') if claims else (data.get('requested_by_role') or 'patient').strip().lower()
+        if actor_role not in ('patient', 'doctor', 'admin'):
+            actor_role = 'patient'
+
+        department_id = data.get('department_id')
+        if not department_id:
+            return JsonResponse({'success': False, 'message': 'department_id is required'}, status=400)
+        try:
+            dept = HospitalDepartment.objects.select_related('head_doctor', 'head_doctor__user').filter(id=int(department_id)).first()
+        except (TypeError, ValueError):
+            dept = None
+        if not dept:
+            return JsonResponse({'success': False, 'message': 'Hospital department not found'}, status=404)
+
+        raw_patient_id = data.get('patient_id') or data.get('user_id')
+        if not raw_patient_id and claims and claims.get('role') == 'patient':
+            raw_patient_id = claims.get('user_id')
+        if not raw_patient_id:
+            return JsonResponse({'success': False, 'message': 'patient_id is required'}, status=400)
+        try:
+            patient = User.objects.filter(id=int(raw_patient_id)).first()
+        except (TypeError, ValueError):
+            patient = None
+        if not patient:
+            return JsonResponse({'success': False, 'message': 'Patient not found'}, status=404)
+
+        if actor_role == 'patient':
+            auth_err = require_auth_if_enabled(request, owner_user_id=patient.id)
+        elif actor_role == 'doctor':
+            auth_err = require_auth_if_enabled(request, allowed_roles=['doctor', 'admin'])
+        else:
+            auth_err = require_auth_if_enabled(request, allowed_roles=['admin'])
+        if auth_err:
+            return auth_err
+
+        if BedAdmission.objects.filter(
+            patient=patient,
+            status__in=['requested', 'admitted', 'discharge_requested'],
+        ).exists():
+            return JsonResponse(
+                {'success': False, 'message': 'Patient already has an active bed request or admission.'},
+                status=409,
+            )
+
+        attending_doctor = None
+        doc_id_raw = data.get('doctor_id') or data.get('attending_doctor_id')
+        if doc_id_raw:
+            try:
+                did = int(doc_id_raw)
+                attending_doctor = Doctor.objects.select_related('user').filter(Q(id=did) | Q(user_id=did)).first()
+            except (TypeError, ValueError):
+                attending_doctor = None
+        if not attending_doctor:
+            attending_doctor = dept.head_doctor
+
+        urgency = (data.get('urgency') or 'routine').strip().lower()
+        if urgency not in ('routine', 'urgent', 'emergency'):
+            urgency = 'routine'
+
+        reason = (data.get('reason') or '').strip()
+        clinical_notes = (data.get('clinical_notes') or '').strip()
+        admin_notes = (data.get('admin_notes') or '').strip()
+        admission_code = f"BED-{timezone.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        admit_immediately = str(data.get('admit_immediately', 'true')).strip().lower() not in ('false', '0', 'no')
+        patient_name = f"{patient.first_name} {patient.last_name}".strip() or patient.email
+
+        if actor_role == 'admin' and admit_immediately:
+            with transaction.atomic():
+                dept_locked = HospitalDepartment.objects.select_for_update().get(id=dept.id)
+                if dept_locked.occupied_beds >= dept_locked.total_beds:
+                    return JsonResponse(
+                        {'success': False, 'message': 'No available beds in this department'},
+                        status=400,
+                    )
+                dept_locked.occupied_beds += 1
+                dept_locked.save(update_fields=['occupied_beds'])
+                bed_number = (data.get('bed_number') or '').strip() or _generate_bed_number(dept_locked)
+                adm = BedAdmission.objects.create(
+                    admission_code=admission_code,
+                    patient=patient,
+                    department=dept_locked,
+                    attending_doctor=attending_doctor,
+                    requested_by_role='admin',
+                    bed_number=bed_number,
+                    urgency=urgency,
+                    status='admitted',
+                    reason=reason,
+                    clinical_notes=clinical_notes,
+                    admin_notes=admin_notes,
+                    admitted_at=timezone.now(),
+                )
+
+            Notification.objects.create(
+                user=patient,
+                title='Hospital Bed Assigned',
+                message=f"You have been admitted to {dept.name} (Bed {adm.bed_number}). Admission code: {adm.admission_code}.",
+                type='system',
+                link='/hospital-beds',
+            )
+            if attending_doctor and attending_doctor.user:
+                Notification.objects.create(
+                    user=attending_doctor.user,
+                    title='New Inpatient Admitted',
+                    message=f"{patient_name} was admitted to {dept.name} (Bed {adm.bed_number}).",
+                    type='system',
+                    link='/doctor/beds',
+                )
+            AuditLog.objects.create(
+                action='BED_ADMITTED',
+                actor='Hospital Admin',
+                details=f"Directly admitted {patient_name} to {dept.name} ({adm.bed_number}, {adm.admission_code}).",
+            )
+        else:
+            adm = BedAdmission.objects.create(
+                admission_code=admission_code,
+                patient=patient,
+                department=dept,
+                attending_doctor=attending_doctor,
+                requested_by_role=actor_role,
+                urgency=urgency,
+                status='requested',
+                reason=reason,
+                clinical_notes=clinical_notes,
+                admin_notes=admin_notes,
+            )
+            _notify_admins(
+                title=f"New Bed Request ({urgency.upper()})",
+                message=f"{patient_name} requested a bed in {dept.name} ({adm.admission_code}, requested by {actor_role}).",
+                link='/admin/hospital-erp',
+            )
+            if actor_role == 'doctor':
+                Notification.objects.create(
+                    user=patient,
+                    title='Doctor Recommended Admission',
+                    message=f"Your physician recommended a bed in {dept.name} ({adm.admission_code}). Awaiting hospital desk assignment.",
+                    type='system',
+                    link='/hospital-beds',
+                )
+            elif actor_role == 'patient' and attending_doctor and attending_doctor.user:
+                Notification.objects.create(
+                    user=attending_doctor.user,
+                    title='Patient Requested Ward Bed',
+                    message=f"{patient_name} submitted a {urgency} bed request for {dept.name} ({adm.admission_code}).",
+                    type='system',
+                    link='/doctor/beds',
+                )
+            AuditLog.objects.create(
+                action='BED_REQUESTED',
+                actor=f"{actor_role.title()} ({patient_name})",
+                details=f"Requested {urgency} bed in {dept.name} ({adm.admission_code}).",
+            )
+
+        adm = BedAdmission.objects.select_related('patient', 'department', 'attending_doctor').get(id=adm.id)
+        return JsonResponse({'success': True, 'admission': _serialize_bed_admission(adm)}, status=201)
+
+    if request.method == 'PATCH':
+        data = get_request_data(request)
+        adm_id = data.get('id') or data.get('admission_id')
+        action = (data.get('action') or '').strip().lower()
+        if not adm_id or not action:
+            return JsonResponse({'success': False, 'message': 'admission id and action are required'}, status=400)
+
+        try:
+            adm = BedAdmission.objects.select_related(
+                'patient', 'department', 'attending_doctor', 'attending_doctor__user'
+            ).filter(id=int(adm_id)).first()
+        except (TypeError, ValueError):
+            adm = None
+        if not adm:
+            return JsonResponse({'success': False, 'message': 'Bed admission record not found'}, status=404)
+
+        claims = verify_auth_token(request)
+        actor_role = claims.get('role') if claims else (data.get('actor_role') or '').strip().lower()
+        patient_name = f"{adm.patient.first_name} {adm.patient.last_name}".strip() or adm.patient.email
+
+        if action == 'admit':
+            auth_err = require_auth_if_enabled(request, allowed_roles=['admin'])
+            if auth_err:
+                return auth_err
+            if adm.status != 'requested':
+                return JsonResponse({'success': False, 'message': 'Only requested admissions can be approved.'}, status=400)
+
+            with transaction.atomic():
+                dept_locked = HospitalDepartment.objects.select_for_update().get(id=adm.department_id)
+                if dept_locked.occupied_beds >= dept_locked.total_beds:
+                    return JsonResponse({'success': False, 'message': 'No available beds in this department'}, status=400)
+                dept_locked.occupied_beds += 1
+                dept_locked.save(update_fields=['occupied_beds'])
+                adm.bed_number = (data.get('bed_number') or '').strip() or _generate_bed_number(dept_locked)
+                doc_id_raw = data.get('attending_doctor_id') or data.get('doctor_id')
+                if doc_id_raw:
+                    try:
+                        did = int(doc_id_raw)
+                        doc_obj = Doctor.objects.select_related('user').filter(Q(id=did) | Q(user_id=did)).first()
+                        if doc_obj:
+                            adm.attending_doctor = doc_obj
+                    except (TypeError, ValueError):
+                        pass
+                if 'admin_notes' in data:
+                    adm.admin_notes = (data.get('admin_notes') or '').strip()
+                adm.status = 'admitted'
+                adm.admitted_at = timezone.now()
+                adm.save()
+
+            Notification.objects.create(
+                user=adm.patient,
+                title='Bed Request Approved',
+                message=f"You have been assigned Bed {adm.bed_number} in {adm.department.name} ({adm.admission_code}).",
+                type='system',
+                link='/hospital-beds',
+            )
+            if adm.attending_doctor and adm.attending_doctor.user:
+                Notification.objects.create(
+                    user=adm.attending_doctor.user,
+                    title='Patient Admitted to Ward',
+                    message=f"{patient_name} admitted to {adm.department.name}, Bed {adm.bed_number} ({adm.admission_code}).",
+                    type='system',
+                    link='/doctor/beds',
+                )
+            AuditLog.objects.create(
+                action='BED_ADMITTED',
+                actor='Hospital Admin',
+                details=f"Approved {adm.admission_code} for {patient_name}: {adm.department.name} Bed {adm.bed_number}.",
+            )
+
+        elif action == 'request_discharge':
+            auth_err = require_auth_if_enabled(request, allowed_roles=['doctor', 'admin'])
+            if auth_err:
+                return auth_err
+            if adm.status != 'admitted':
+                return JsonResponse({'success': False, 'message': 'Only admitted patients can be cleared for discharge.'}, status=400)
+            if 'clinical_notes' in data:
+                adm.clinical_notes = (data.get('clinical_notes') or '').strip()
+            adm.status = 'discharge_requested'
+            adm.save()
+
+            _notify_admins(
+                title='Discharge Clearance Submitted',
+                message=f"Doctor cleared {patient_name} ({adm.department.name}, Bed {adm.bed_number or 'N/A'}) for discharge.",
+                link='/admin/hospital-erp',
+            )
+            Notification.objects.create(
+                user=adm.patient,
+                title='Cleared for Discharge',
+                message=f"Your attending doctor cleared you for discharge from {adm.department.name}. Hospital desk will finalize shortly.",
+                type='system',
+                link='/hospital-beds',
+            )
+            AuditLog.objects.create(
+                action='BED_DISCHARGE_REQUESTED',
+                actor='Doctor' if actor_role != 'admin' else 'Hospital Admin',
+                details=f"Cleared {adm.admission_code} ({patient_name}) for discharge.",
+            )
+
+        elif action == 'update_notes':
+            auth_err = require_auth_if_enabled(request, allowed_roles=['doctor', 'admin'])
+            if auth_err:
+                return auth_err
+            if 'clinical_notes' in data:
+                adm.clinical_notes = (data.get('clinical_notes') or '').strip()
+            if 'admin_notes' in data:
+                adm.admin_notes = (data.get('admin_notes') or '').strip()
+            adm.save()
+
+        elif action == 'discharge':
+            auth_err = require_auth_if_enabled(request, allowed_roles=['admin'])
+            if auth_err:
+                return auth_err
+            if adm.status not in ('admitted', 'discharge_requested'):
+                return JsonResponse({'success': False, 'message': 'Only admitted patients can be discharged.'}, status=400)
+
+            with transaction.atomic():
+                dept_locked = HospitalDepartment.objects.select_for_update().get(id=adm.department_id)
+                dept_locked.occupied_beds = max(0, dept_locked.occupied_beds - 1)
+                dept_locked.save(update_fields=['occupied_beds'])
+                if 'admin_notes' in data:
+                    adm.admin_notes = (data.get('admin_notes') or '').strip()
+                adm.status = 'discharged'
+                adm.discharged_at = timezone.now()
+                adm.save()
+
+            Notification.objects.create(
+                user=adm.patient,
+                title='Discharged from Hospital',
+                message=f"Your discharge from {adm.department.name} ({adm.admission_code}) is complete.",
+                type='system',
+                link='/hospital-beds',
+            )
+            if adm.attending_doctor and adm.attending_doctor.user:
+                Notification.objects.create(
+                    user=adm.attending_doctor.user,
+                    title='Inpatient Discharged',
+                    message=f"{patient_name} was discharged from {adm.department.name} ({adm.admission_code}).",
+                    type='system',
+                    link='/doctor/beds',
+                )
+            AuditLog.objects.create(
+                action='BED_DISCHARGED',
+                actor='Hospital Admin',
+                details=f"Discharged {patient_name} from {adm.department.name} ({adm.admission_code}, Bed {adm.bed_number}).",
+            )
+
+        elif action == 'cancel':
+            auth_err = require_auth_if_enabled(request, owner_user_id=adm.patient_id)
+            if auth_err:
+                return auth_err
+            if adm.status != 'requested':
+                return JsonResponse({'success': False, 'message': 'Only pending bed requests can be cancelled.'}, status=400)
+            if 'admin_notes' in data:
+                adm.admin_notes = (data.get('admin_notes') or '').strip()
+            adm.status = 'cancelled'
+            adm.save()
+
+            if actor_role in ('admin', 'doctor'):
+                Notification.objects.create(
+                    user=adm.patient,
+                    title='Bed Request Cancelled',
+                    message=f"Your bed request {adm.admission_code} for {adm.department.name} was cancelled.",
+                    type='system',
+                    link='/hospital-beds',
+                )
+            else:
+                _notify_admins(
+                    title='Bed Request Cancelled by Patient',
+                    message=f"{patient_name} cancelled bed request {adm.admission_code} for {adm.department.name}.",
+                    link='/admin/hospital-erp',
+                )
+            AuditLog.objects.create(
+                action='BED_CANCELLED',
+                actor=actor_role.title() if actor_role else 'User',
+                details=f"Cancelled bed request {adm.admission_code} for {patient_name}.",
+            )
+
+        else:
+            return JsonResponse({'success': False, 'message': f'Unsupported action: {action}'}, status=400)
+
+        adm = BedAdmission.objects.select_related('patient', 'department', 'attending_doctor').get(id=adm.id)
+        return JsonResponse({'success': True, 'admission': _serialize_bed_admission(adm)})
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 

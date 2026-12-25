@@ -7,7 +7,7 @@ from medisa_api.models import (
     User, HealthProfile, Doctor, DoctorAvailability, Appointment, AppointmentEvent,
     TriageReport, MedicationSchedule, Notification, MedicalDocument,
     PatientVital, Prescription, ClinicalReport, HospitalDepartment,
-    Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
+    BedAdmission, Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
 from medisa_api import storage
 from medisa_api.appointment_service import format_doctor_availability_summary
@@ -1444,4 +1444,39 @@ class Command(BaseCommand):
             store_prescription_softcopy(seeded_rx)
 
         self.stdout.write("  [OK] Multi-visit, multi-doctor Clinical Reports & PDF softcopies seeded")
+
+        # Seed Hospital Bed Admissions aligned across Patient, Doctor & Admin
+        cardio_dept = HospitalDepartment.objects.filter(name__icontains='Cardiology').first() or HospitalDepartment.objects.first()
+        med_dept = HospitalDepartment.objects.filter(name__icontains='Internal Medicine').first() or cardio_dept
+        if cardio_dept:
+            BedAdmission.objects.get_or_create(
+                admission_code='BED-SEED-JOHN-01',
+                defaults={
+                    'patient': patient_user,
+                    'department': cardio_dept,
+                    'attending_doctor': doc_record,
+                    'requested_by_role': 'doctor',
+                    'urgency': 'urgent',
+                    'status': 'requested',
+                    'reason': 'Inpatient telemetry observation recommended for intermittent exertional dyspnea and BP spikes.',
+                },
+            )
+        if med_dept:
+            BedAdmission.objects.get_or_create(
+                admission_code='BED-SEED-TANVIR-01',
+                defaults={
+                    'patient': tanvir_user,
+                    'department': med_dept,
+                    'attending_doctor': doc_record,
+                    'requested_by_role': 'admin',
+                    'bed_number': 'INTE-B12',
+                    'urgency': 'routine',
+                    'status': 'admitted',
+                    'admitted_at': now - timedelta(days=1),
+                    'reason': 'Inpatient observation for persistent febrile illness and IV hydration.',
+                    'clinical_notes': 'Afebrile for 18 hours, vitals stable; consider discharge review tomorrow.',
+                },
+            )
+        self.stdout.write("  [OK] Hospital Bed Admissions seeded (requested & admitted)")
+
         self.stdout.write(self.style.SUCCESS("[SUCCESS] MediSA SaaS & ERP Database Seeding Complete!"))

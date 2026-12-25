@@ -18,6 +18,7 @@ from .views import (
     vitals_view, notifications_view, emergency_card_view,
     invoices_view, family_members_view, lab_orders_view,
     medication_adherence_view, queue_token_view,
+    hospital_beds_view, bed_admissions_view,
     sslcommerz_config_view, sslcommerz_init_view,
     sslcommerz_success_view, sslcommerz_fail_view,
     sslcommerz_cancel_view, sslcommerz_ipn_view, sslcommerz_status_view,
@@ -127,6 +128,10 @@ urlpatterns = [
     path('medications/adherence/', medication_adherence_view, name='api_medication_adherence_slash'),
     path('erp/queue-tokens', queue_token_view, name='api_queue_tokens'),
     path('erp/queue-tokens/', queue_token_view, name='api_queue_tokens_slash'),
+    path('erp/beds', hospital_beds_view, name='api_erp_beds'),
+    path('erp/beds/', hospital_beds_view, name='api_erp_beds_slash'),
+    path('erp/bed-admissions', bed_admissions_view, name='api_erp_bed_admissions'),
+    path('erp/bed-admissions/', bed_admissions_view, name='api_erp_bed_admissions_slash'),
 
     # SSLCommerz Sandbox Payment Gateway Endpoints
     path('payments/sslcommerz/config', sslcommerz_config_view, name='api_sslcommerz_config'),

@@ -71,6 +71,8 @@ from .clinical import (
     lab_orders_view,
     medication_adherence_view,
     queue_token_view,
+    hospital_beds_view,
+    bed_admissions_view,
 )
 
 from .payments import (
