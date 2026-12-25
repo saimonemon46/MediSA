@@ -370,3 +370,46 @@ def store_prescription_softcopy(prescription) -> dict:
     prescription.softcopy_size = len(pdf_bytes)
     prescription.save(update_fields=["softcopy_object_key", "softcopy_filename", "softcopy_size"])
     return meta
+
+
+def generate_medical_document_pdf(document, extra_sections=None) -> bytes:
+    """Render a MedicalDocument instance into a formatted A4 PDF softcopy."""
+    patient = document.user
+    patient_name = f"{patient.first_name} {patient.last_name}".strip() or patient.email
+    uploaded_str = (
+        document.uploaded_at.strftime("%Y-%m-%d %H:%M")
+        if document.uploaded_at
+        else datetime.now().strftime("%Y-%m-%d %H:%M")
+    )
+
+    pdf = _SimplePdfBuilder(
+        header_title=document.document_type or "Medical Document",
+        subtitle=f"MediSA Patient Document | {document.original_name}",
+    )
+    pdf.add_kv_row([
+        ("Patient", patient_name),
+        ("Document Type", document.document_type or "Medical Document"),
+        ("Uploaded Date", uploaded_str),
+    ])
+    pdf.add_rule()
+
+    if isinstance(document.ai_analysis, dict) and document.ai_analysis.get("summary"):
+        pdf.add_section("Clinical / AI Summary", document.ai_analysis["summary"])
+
+    for heading, body in (extra_sections or []):
+        pdf.add_section(heading, body)
+
+    return pdf.build()
+
+
+def store_medical_document_softcopy(document, extra_sections=None) -> dict:
+    """Generate and persist the PDF softcopy for a MedicalDocument."""
+    pdf_bytes = generate_medical_document_pdf(document, extra_sections=extra_sections)
+    meta = storage.upload_bytes(
+        document.file_path,
+        pdf_bytes,
+        content_type=document.mime_type or "application/pdf",
+    )
+    document.file_size = len(pdf_bytes)
+    document.save(update_fields=["file_size"])
+    return meta

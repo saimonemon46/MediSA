@@ -9,8 +9,13 @@ from medisa_api.models import (
     PatientVital, Prescription, ClinicalReport, HospitalDepartment,
     Invoice, AuditLog, FamilyMember, LabOrder, MedicationLog, QueueToken
 )
+from medisa_api import storage
 from medisa_api.appointment_service import format_doctor_availability_summary
-from medisa_api.pdf_generator import store_clinical_report_softcopy, store_prescription_softcopy
+from medisa_api.pdf_generator import (
+    store_clinical_report_softcopy,
+    store_medical_document_softcopy,
+    store_prescription_softcopy,
+)
 from medisa_api.views import hash_password
 
 
@@ -867,7 +872,7 @@ class Command(BaseCommand):
         )
 
         # Seed MedicalDocument records with AI extraction metadata for Doctor Report Viewer
-        MedicalDocument.objects.get_or_create(
+        ecg_doc, _ = MedicalDocument.objects.get_or_create(
             stored_name='seed_ecg_john_2026.pdf',
             defaults={
                 'user': patient_user,
@@ -884,7 +889,22 @@ class Command(BaseCommand):
                 'uploaded_at': now - timedelta(days=2),
             }
         )
-        MedicalDocument.objects.get_or_create(
+        if storage.download_bytes(ecg_doc.file_path) is None:
+            store_medical_document_softcopy(
+                ecg_doc,
+                extra_sections=[
+                    (
+                        "ECG Measurements",
+                        "Ventricular Rate: 78 bpm\nPR Interval: 162 ms\nQRS Duration: 92 ms\nQT/QTc: 388/430 ms\nRhythm: Normal sinus rhythm",
+                    ),
+                    (
+                        "Interpretation",
+                        "Mild left ventricular hypertrophy by voltage criteria. No acute ST-segment elevation or pathologic Q waves.",
+                    ),
+                ],
+            )
+
+        lipid_doc, _ = MedicalDocument.objects.get_or_create(
             stored_name='seed_lipid_tanvir_2026.pdf',
             defaults={
                 'user': tanvir_user,
@@ -901,6 +921,20 @@ class Command(BaseCommand):
                 'uploaded_at': now - timedelta(days=5),
             }
         )
+        if storage.download_bytes(lipid_doc.file_path) is None:
+            store_medical_document_softcopy(
+                lipid_doc,
+                extra_sections=[
+                    (
+                        "Lipid Panel Results",
+                        "Total Cholesterol: 218 mg/dL (Borderline High, ref <200)\nLDL Cholesterol: 142 mg/dL (Borderline High, ref <130)\nHDL Cholesterol: 44 mg/dL (ref >=40)\nTriglycerides: 160 mg/dL (Borderline High, ref <150)",
+                    ),
+                    (
+                        "Clinical Note",
+                        "Dietary modification and repeat fasting lipid profile recommended in 3 months.",
+                    ),
+                ],
+            )
 
         # Seed Lab Orders for Tanvir & Nusrat
         LabOrder.objects.get_or_create(
